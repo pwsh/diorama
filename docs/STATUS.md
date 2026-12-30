@@ -1,6 +1,7 @@
 # Project status & pick-up guide
 
-Last updated: 2026-12-29, at **v0.67.1**. This is the single document to read (alongside
+Last updated: 2026-12-29, at **v0.67.1** + unreleased fixes on main (drafted
+as v0.67.2 in `src/changelog.ts`). This is the single document to read (alongside
 `CLAUDE.md`) to resume work with full context.
 
 ## Where things stand
@@ -465,6 +466,28 @@ instance.
 
 ### Shipped since the DESIGN-sims arc (reverse order)
 
+- **Open-items sweep** (2026-12-29, after v0.67.1; on main + live HA, not
+  released). Every item the review batch left open, plus the test pages that
+  had been failing for months:
+  **Avatars** — figures could stop at a wall end or door jamb for seconds or
+  for good: `_losClearWorld` sampled every 75 mm and missed clipped corner
+  cells. Now an exact grid traversal (`ble-walk-test` 20/24 → 24/24 paces).
+  Someone in the back half of a shower or bath is now recognised.
+  **Editor** — text / colour edits are one undo step, not one per keystroke
+  (`src/edit-gesture.ts`); custom objects and vehicles no longer look mirrored
+  in the plan; shrinking a floor can no longer strand cameras, plugs, alarms,
+  pools and the other point fixtures.
+  **Neighborhood** — roads are cut exactly at the property / exclusion edge.
+  **Other** — ground-writing canvas capped at 4096 px; erasing presence
+  history beats a running remap or flush.
+  **Tests** — `view-persist`, `privacy-mosaic` (was the shower bug),
+  `model-toon` (documented its OBJ copy step) and `confine`
+  (test waited less than the 3 s detector) all pass; `avatar-fluidity`
+  thresholds re-based because body jerk halved; `ai-test` and
+  `ble-walk-test` are seeded. New: `recipe-mirror-test` 12/12. NB
+  `mmwave-history-test` and `presence-heatmap-test` share one IndexedDB
+  database: never run them at the same time.
+
 - **Second full review batch: deps, HA 2026.10–12, ~90 logic/perf fixes**
   (2026-12-29; shipped in v0.67.1). Deps: three 0.188,
   vite 8.4.6 (critical dev-server advisory), TypeScript 7.1.2 — no source
@@ -491,12 +514,7 @@ instance.
   pre-existing failures, unchanged: `view-persist` 6d, `privacy-mosaic`,
   `model-toon` (needs an OBJ in the harness), `ai-test` (~1 in 9, random
   goals, same rate at HEAD).
-  Left open: custom-object / vehicle recipes look mirrored left-right
-  between 2D and 3D; `floorContentBbox` omits cameras/plugs/alarms/pools, so
-  shrinking a floor can strand them; a long road crossing the property is
-  kept or dropped whole by its midpoint; `_makeGrassTextTexture` has no
-  width cap; erasing presence history during a plan-move remap can write
-  records back; text/colour inputs add one undo step per keystroke.
+  The items left open here were closed by the entry above.
 
 - **Settings drawer closable on phones** (2026-10-23, commit 10f34c9,
   user-reported "unable to close the settings dialog on the mobile app").

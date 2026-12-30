@@ -29,6 +29,8 @@
 // Installed once per document (idempotent); both listeners are cheap no-ops for
 // anything that isn't a numeric field carrying `data-model`.
 
+import { installEditGesture } from '../edit-gesture.js';
+
 type Updatable = HTMLElement & { updateComplete?: Promise<unknown> };
 
 function isModelNumber(t: EventTarget | null): t is HTMLInputElement {
@@ -52,6 +54,7 @@ let installed = false;
 export function installNumCommit(doc: Document = document): void {
   if (installed) return;
   installed = true;
+  installEditGesture(doc);   // one undo step per text / colour edit
   // BUBBLE phase on purpose: the field's own @change handler (bound on the
   // element) must run first. A capture listener would let the microtask
   // checkpoint run our re-sync BEFORE the handler read the typed value.

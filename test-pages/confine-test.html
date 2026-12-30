@@ -379,7 +379,9 @@
     ok('5b …stranded in the wrong room to start', inRight(stranded),
        `${stranded.x.toFixed(0)},${stranded.y.toFixed(0)}`);
     let recovered = false, sawRespawn = false;
-    for (let i = 0; i < 600; i++) {
+    // The detector needs 3 s of clock plus the fade; 600 ticks of 4 ms fell short
+    // of that wherever a tick itself is fast. Breaks as soon as it recovers.
+    for (let i = 0; i < 2500; i++) {
       view._tickOnce(); await sleep(4);
       if (hR.respawnPhase !== 0) sawRespawn = true;
       const q = R()._sceneToWorld(hR.navX, hR.navZ);

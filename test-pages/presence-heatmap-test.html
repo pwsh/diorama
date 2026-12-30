@@ -382,6 +382,36 @@
     const keysAfterPostEraseFlush = await listPresenceKeys();
     ok('D7 a flush right after erase writes nothing back',
       keysAfterPostEraseFlush.length === 0, keysAfterFlush.length === 0);
+
+    // D8 — erase while a plan-move remap (or a flush) is RUNNING: neither may
+    // write a record back once the erase has been asked for.
+    const f8 = p.floor();
+    const seed = async () => {
+      for (let h = 0; h < 40; h++) {
+        await putPresenceRecord(makePresenceRecord(f8.id, 400000 + h, new Map([[5, 3]]),
+          presenceGridCols(f8.w), presenceGridRows(f8.d), t));
+      }
+    };
+    await seed();
+    p.translateFloorContent(200, 0);
+    clearTimeout(p._presRemapTimer); p._presRemapTimer = null;
+    const running = p._runPresenceRemap();
+    await new Promise(r => setTimeout(r, 8));          // let it read the records
+    await p.clearPresenceHistoryData();
+    await running;
+    const after8 = (await listPresenceKeys()).length;
+    // Control: the same erase without the planner's guard (a bare store clear)
+    // really does leave the remap's later writes behind.
+    await seed();
+    p.translateFloorContent(-200, 0);
+    clearTimeout(p._presRemapTimer); p._presRemapTimer = null;
+    const running2 = p._runPresenceRemap();
+    await new Promise(r => setTimeout(r, 8));
+    await clearPresenceHistory();
+    await running2;
+    const bare8 = (await listPresenceKeys()).length;
+    ok('D8 erasing during a plan-move remap leaves nothing behind', after8 === 0, bare8 === 0);
+    await clearPresenceHistory();
   }
 
   // ══════════════════════════════════════════════════════════════════════════

@@ -401,7 +401,10 @@
         ok('6c the boot latch closed after restoring/framing or is still armed in-window',
            el._bootFramedKey === 'f1|20000|16000', el._bootFramedKey);
         // The pose is written back device-locally.
+        // Headless virtual time starves rAF while a timer is pending, so the
+        // throttled write at the tick's tail needs a tick of our own.
         await sleep(1400);
+        el._tickOnce();
         const stored = parseSavedCam3d(LS.getItem(VIEW3D_KEY));
         ok('6d the live pose is persisted device-locally',
            !!stored && stored.floorId === 'f1' && stored.configId === 'cfgA',

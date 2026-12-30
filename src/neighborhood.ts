@@ -196,26 +196,54 @@ export function polygonIntersectsAny(points: Vec2[], exclusions: Vec2[][]): bool
   return false;
 }
 
-// (b) Drop road SEGMENTS whose midpoint falls inside any exclusion; reassemble
-//     the surviving contiguous segments into sub-runs (each ≥2 points). A road
-//     split in two by an exclusion returns two runs.
+// (b) Cut a road wherever it enters or leaves an exclusion and drop the parts
+//     inside; the surviving contiguous pieces come back as sub-runs (each ≥2
+//     points). Segments are cut AT the boundary — OSM draws a straight road as
+//     one long segment, so testing whole segments either left it running right
+//     across the property or erased it for hundreds of metres either side.
 export function filterPolylineByExclusions(points: Vec2[], exclusions: Vec2[][]): Vec2[][] {
   if (points.length < 2) return [];
   if (!exclusions || exclusions.length === 0) return [points];
-  const midIn = (a: Vec2, b: Vec2) => {
-    const mx = (a.x + b.x) / 2, my = (a.y + b.y) / 2;
-    return exclusions.some(ex => ex && ex.length >= 3 && pointInPolygon(mx, my, ex));
-  };
+  const masks = exclusions.filter(ex => ex && ex.length >= 3);
   const runs: Vec2[][] = [];
   let cur: Vec2[] | null = null;
+  const close = () => { if (cur) runs.push(cur); cur = null; };
   for (let i = 0; i < points.length - 1; i++) {
     const a = points[i], b = points[i + 1];
-    if (midIn(a, b)) { if (cur) { runs.push(cur); cur = null; } continue; }
-    if (!cur) { cur = [a]; }
-    cur.push(b);
+    const dx = b.x - a.x, dy = b.y - a.y;
+    const at = (t: number): Vec2 => (t <= 0 ? a : t >= 1 ? b : { x: a.x + dx * t, y: a.y + dy * t });
+    const ts = [0, 1];
+    for (const ex of masks) {
+      for (let k = 0; k < ex.length; k++) {
+        const c = ex[k], d = ex[(k + 1) % ex.length];
+        const ex1 = d.x - c.x, ey1 = d.y - c.y;
+        const den = dx * ey1 - dy * ex1;
+        if (den === 0) continue;                       // parallel
+        const t = ((c.x - a.x) * ey1 - (c.y - a.y) * ex1) / den;
+        const u = ((c.x - a.x) * dy - (c.y - a.y) * dx) / den;
+        if (t > 0 && t < 1 && u >= 0 && u <= 1) ts.push(t);
+      }
+    }
+    ts.sort((p, q) => p - q);
+    // Kept stretches of this segment, adjacent ones merged.
+    const keep: [number, number][] = [];
+    for (let k = 0; k < ts.length - 1; k++) {
+      const t0 = ts[k], t1 = ts[k + 1];
+      if (t1 - t0 < 1e-9) continue;
+      const m = at((t0 + t1) / 2);
+      if (masks.some(ex => pointInPolygon(m.x, m.y, ex))) continue;
+      const last = keep[keep.length - 1];
+      if (last && t0 - last[1] < 1e-9) last[1] = t1; else keep.push([t0, t1]);
+    }
+    if (!keep.length || keep[0][0] > 0) close();
+    for (const [t0, t1] of keep) {
+      if (!cur) cur = [at(t0)];
+      cur.push(at(t1));
+      if (t1 < 1) close();
+    }
   }
-  if (cur) runs.push(cur);
-  return runs.filter(r => r.length >= 2);
+  close();
+  return runs;
 }
 
 // (c) Property-footprint subtraction for AREA layers (water / landuse) —
@@ -350,7 +378,7 @@ export interface DecodedTileInput { addr: TileAddr; layers: Record<string, MvtLa
 
 // Decoded tiles (from cache/fetch) → plan-mm features. The align nudge is folded
 // into the per-vertex projection; exclusion polygons drop whole buildings (by
-// intersection) and split roads (by segment midpoint); buildings are capped to
+// intersection) and cut roads (at the boundary); buildings are capped to
 // the nearest maxBuildings by centroid distance to the geo origin.
 export function buildNeighborhoodFeatures(
   tiles: DecodedTileInput[],

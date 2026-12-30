@@ -85,6 +85,25 @@
     r = resolveFloorEdgeDrag('bottom', 3000, 5000, 4000, { minX: 0, minY: 700, maxX: 100, maxY: 3000 });
     ok('bottom shrink clamps by content (dd=600)', near(r.d, 3400) && near(r.ty, -600), `d=${r.d} ty=${r.ty}`);
 
+    // Content past the edge must not push the edge outward, nor block a grow.
+    r = resolveFloorEdgeDrag('right', 0, 5000, 4000, { minX: 0, minY: 0, maxX: 5400, maxY: 100 });
+    ok('content past the right edge does not move it', near(r.w, 5000), `w=${r.w}`);
+    r = resolveFloorEdgeDrag('top', 300, 5000, 4000, { minX: 0, minY: 0, maxX: 100, maxY: 4600 });
+    ok('content past the top edge still allows growing', near(r.d, 4300), `d=${r.d}`);
+
+    // Every point fixture + pool counts; ground paint and zones deliberately don't.
+    const empty = { walls: [], furniture: [], lights: [], switches: [], sensors: [], motionSensors: [] };
+    for (const k of ['alarmPanels', 'calendarPanels', 'thermostats', 'safetySensors', 'alertBeacons', 'robots',
+                     'cameras', 'projectors', 'valves', 'plugs', 'sprinklerZones', 'flagpoles', 'solarPanels',
+                     'infoCards', 'actionButtons']) {
+      const b = floorContentBbox({ ...empty, [k]: [{ x: 4200, y: 3100 }] });
+      ok(`bbox counts ${k}`, b && b.maxX === 4200 && b.maxY === 3100);
+    }
+    const pts = [{ x: 100, y: 100 }, { x: 4000, y: 100 }, { x: 4000, y: 3000 }];
+    ok('bbox counts pool vertices', floorContentBbox({ ...empty, pools: [{ points: pts }] })?.maxX === 4000);
+    ok('bbox ignores ground paint and presence zones',
+       floorContentBbox({ ...empty, groundAreas: [{ points: pts }], presenceZones: [{ points: pts }] }) === null);
+
     // ── run + report ────────────────────────────────────────────────────────
     const grid = document.getElementById('grid');
     let pass = 0;

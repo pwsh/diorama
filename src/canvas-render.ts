@@ -6050,11 +6050,13 @@ export function drawFurniturePrimitiveLocal(
     piece.color ? hexToRgba(piece.color, alpha) : fallback;
   // Custom object recipes: a top-down projection of the recipe's primitives.
   // Each primitive draws its plan footprint (box → rotated rect; cylinder /
-  // cone / sphere → circle) at its local x/z offset — local +X → canvas +X,
-  // local +Z = world +Y = the BACK edge, which the canvas Y-flip puts at
-  // canvas -Y (the SAME numeric local frame the 3D `_buildFromRecipe` uses).
+  // cone / sphere → circle) at its local x/z offset — local +X → canvas -X
+  // and local +Z → canvas -Y. The 3D scene mirrors X (`_w`: scene x = fw/2 − wx),
+  // so a part at local +X stands on the world −X side of the piece; drawing it
+  // at canvas +X showed every asymmetric object left-right reversed vs 3D.
   // The piece rotation is already applied by the caller's ctx.rotate; a
-  // primitive's own Y-rotation spins its own footprint in place. Parts paint
+  // primitive's own Y-rotation spins its footprint in place (counter-clockwise
+  // on the canvas, for the same reason). Parts paint
   // bottom-up (by vertical center) so taller / upper parts draw over lower
   // ones. Falls back to the labeled rect when the recipe carries no primitives.
   if (piece.customKindId || piece.vehicleModelId) {
@@ -6086,14 +6088,14 @@ export function drawFurniturePrimitiveLocal(
     for (const idx of order) {
       const pr = prims[idx];
       const [a, b, c] = pr.size;
-      const cx = pr.pos[0] * sc;
+      const cx = -pr.pos[0] * sc;       // scene X is mirrored vs the plan
       const cy = -pr.pos[2] * sc;       // +Z (back) → canvas up
       const pc = pr.color ?? defHex;    // primitive color, else the piece/recipe tint
       ctx.fillStyle = hexToRgba(pc, 0.5);
       ctx.strokeStyle = pc;
       if (pr.shape === 'box') {
         const bw = a * sc, bd = c * sc; // footprint = size[0] (X) × size[2] (Z)
-        const theta = pr.rot ? pr.rot[1] * Math.PI / 180 : 0;  // primitive yaw
+        const theta = pr.rot ? -pr.rot[1] * Math.PI / 180 : 0;  // primitive yaw
         ctx.save();
         ctx.translate(cx, cy);
         if (theta) ctx.rotate(theta);

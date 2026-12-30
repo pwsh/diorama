@@ -660,6 +660,10 @@ interface ActivityAnchor {
   // symmetric piece (plant, picnic table) and on the ambient anchors
   // (warm_hands / gaze_window), which stay radial.
   frontNx: number | null; frontNz: number | null;
+  // Half extents (across, along the front normal) of a piece people use from
+  // INSIDE (shower, bathtub): a raw position in the footprint is the occupant,
+  // wherever they stand in it, so the front gate does not apply there.
+  insideHw?: number; insideHd?: number;
   // Ambient idle activities only: the LIGHT fixture id whose ON state gates a
   // `warm_hands` (lit-fireplace) anchor per frame (checked from ctx.fireplaceOn,
   // NOT baked at build so the anchor deactivates the instant the fire goes out).
@@ -8120,6 +8124,8 @@ export class ThreeDRenderer {
           // Clear of the front face (fu.h/2) plus a body's half-width.
           standOff: fu.h / 2 + 340,
           frontNx: oriented ? fNx : null, frontNz: oriented ? fNz : null,
+          ...(def.activity === 'shower' || def.activity === 'bathe'
+            ? { insideHw: fu.w / 2, insideHd: fu.h / 2 } : {}),
           kind: def.activity,
           roomId,
           // A local control state counts as a state source (entity-gated
@@ -9233,19 +9239,39 @@ export class ThreeDRenderer {
     return n.blocked[cy * n.nx + cx] === 1;
   }
 
-  // Line-of-sight between two WORLD points: sample the segment at ≤ half-cell
-  // steps and reject if any sample lands in a blocked cell. Half-cell (75 mm)
-  // sampling can't tunnel — the thinnest blocked span is a wall run (≥ 340 mm)
-  // or an inflated footprint (≥ 340 mm), both several samples wide.
+  // Line-of-sight between two WORLD points: visit EVERY cell the segment passes
+  // through and reject if any is blocked. This has to be exact. The old version
+  // sampled each half cell, which steps over a corner the segment only clips; the
+  // carrot then walked that "clear" line into the clipped cell, was pushed back
+  // out, saw the same clear line again, and the figure stood at the wall end for
+  // seconds (or for good). A segment through a grid corner needs both side cells
+  // free — the same no-corner-cutting rule `_aStar` applies to diagonal steps.
   private _losClearWorld(ax: number, ay: number, bx: number, by: number): boolean {
     const n = this._nav;
     if (!n) return true;
+    const c = n.cell;
+    let cx = Math.floor(ax / c), cy = Math.floor(ay / c);
+    const ex = Math.floor(bx / c), ey = Math.floor(by / c);
+    const free = (x: number, y: number): boolean =>
+      x >= 0 && y >= 0 && x < n.nx && y < n.ny && n.blocked[y * n.nx + x] === 0;
+    if (!free(cx, cy) || !free(ex, ey)) return false;
     const dx = bx - ax, dy = by - ay;
-    const dist = Math.hypot(dx, dy);
-    const steps = Math.max(1, Math.ceil(dist / (n.cell * 0.5)));
-    for (let i = 0; i <= steps; i++) {
-      const wx = ax + dx * (i / steps), wy = ay + dy * (i / steps);
-      if (this._blockedWorld(wx, wy)) return false;
+    const sx = Math.sign(ex - cx), sy = Math.sign(ey - cy);
+    // Segment parameter (0..1) at the next vertical / horizontal grid line.
+    let tx = sx ? ((cx + (sx > 0 ? 1 : 0)) * c - ax) / dx : Infinity;
+    let ty = sy ? ((cy + (sy > 0 ? 1 : 0)) * c - ay) / dy : Infinity;
+    const stepX = sx ? c / Math.abs(dx) : 0, stepY = sy ? c / Math.abs(dy) : 0;
+    const tie = 1e-3 / Math.max(1, Math.hypot(dx, dy));   // 1 µm along the segment
+    for (let left = Math.abs(ex - cx) + Math.abs(ey - cy); left > 0; left--) {
+      if (cx !== ex && cy !== ey && Math.abs(tx - ty) <= tie) {
+        if (!free(cx + sx, cy) || !free(cx, cy + sy)) return false;
+        cx += sx; cy += sy; tx += stepX; ty += stepY; left--;
+      } else if (cy === ey || (cx !== ex && tx < ty)) {
+        cx += sx; tx += stepX;
+      } else {
+        cy += sy; ty += stepY;
+      }
+      if (!free(cx, cy)) return false;
     }
     return true;
   }
@@ -9451,11 +9477,21 @@ export class ThreeDRenderer {
   // waypoints whose consecutive legs each have world-space line of sight.
   // `goalScene` overrides the final waypoint with the exact target position so
   // the figure lands precisely rather than on the goal cell's center.
-  private _stringPull(cells: number[], goalScene: { x: number; z: number }): { x: number; z: number }[] {
+  // `startScene` = where the walker really stands; used when that is inside
+  // cells[0]. Pulling from the cell CENTRE instead gave a first leg that was
+  // clear from the centre but could clip a corner from the walker's position.
+  // (Any point of a free cell sees the centre of the next path cell, so every
+  // leg is clear by construction.)
+  private _stringPull(cells: number[], goalScene: { x: number; z: number },
+                      startScene?: { x: number; z: number }): { x: number; z: number }[] {
     const sceneOf = (i: number, isLast: boolean) => isLast ? goalScene : this._cellToScene(cells[i]);
     const worldOf = (s: { x: number; z: number }) => ({ x: this._fw / 2 - s.x, y: s.z + this._fd / 2 });
     const out: { x: number; z: number }[] = [];
     let anchorScene = sceneOf(0, cells.length === 1);
+    if (startScene && cells.length > 1) {
+      const sw = worldOf(startScene);
+      if (this._cellIdxOf(sw.x, sw.y) === cells[0]) anchorScene = startScene;
+    }
     for (let i = 2; i < cells.length; i++) {
       const isLast = i === cells.length - 1;
       const cand = sceneOf(i, isLast);
@@ -9534,7 +9570,7 @@ export class ThreeDRenderer {
       const failUntil = nav.rev === this._aStarFailRev ? this._aStarFail.get(failKey) : undefined;
       const cells = (failUntil !== undefined && failUntil > nowS) ? null : this._aStar(navCell, goalCell);
       if (cells && cells.length > 1) {
-        h.path = this._stringPull(cells, goalScene);
+        h.path = this._stringPull(cells, goalScene, { x: h.carrotX, z: h.carrotZ });
         h.pathRev = nav.rev; h.goalCell = goalCell;
       } else {
         if (failUntil === undefined || failUntil <= nowS) {
@@ -9572,7 +9608,11 @@ export class ThreeDRenderer {
     let travel = seek * dt;
     for (let guard = 0; guard < 16 && travel > 1e-3; guard++) {
       while (path && path.length &&
-             Math.hypot(path[0].x - h.carrotX, path[0].z - h.carrotZ) <= 120) path.shift();
+             Math.hypot(path[0].x - h.carrotX, path[0].z - h.carrotZ) <= 120 &&
+             // Cut the corner early only if the next leg is clear from here.
+             (path.length < 2 || this._losClearWorld(
+               this._fw / 2 - h.carrotX, h.carrotZ + this._fd / 2,
+               this._fw / 2 - path[1].x, path[1].z + this._fd / 2))) path.shift();
       const wp = (path && path.length) ? path[0] : goal;
       const dxw = wp.x - h.carrotX, dzw = wp.z - h.carrotZ;
       const d = Math.hypot(dxw, dzw);
@@ -17733,8 +17773,11 @@ export class ThreeDRenderer {
                                 kind: GroundKind = 'grass'): THREE.CanvasTexture {
     const cv = document.createElement('canvas');
     const g = cv.getContext('2d')!;
-    const H = 512;
-    const W = Math.max(160, Math.round(H * Math.max(0.1, aspect)));
+    // A long thin margin strip (a 60 m plot with a 1 m verge) would ask for a
+    // canvas past the GPU texture limit; cap the width and keep the aspect.
+    const ar = Math.max(0.1, aspect);
+    const W = Math.min(4096, Math.max(160, Math.round(512 * ar)));
+    const H = Math.min(512, Math.max(32, Math.round(W / ar)));
     cv.width = W; cv.height = H;
     // The size knob scales the MESH on this path (see _buildBgGrass), so the
     // painted text is always fitted at sc = 1.
@@ -23973,7 +24016,7 @@ export class ThreeDRenderer {
     const start = this._nearestFreeCell(this._cellIdxOf(ai.x, ai.y));
     const cells = (start === goalCell) ? [goalCell] : this._aStar(start, goalCell);
     if (!cells) { ai.path = [{ x: gw.x, y: gw.y }]; return; }
-    const wp = this._stringPull(cells, gs).map(s => this._sceneToWorld(s.x, s.z));
+    const wp = this._stringPull(cells, gs, { x: this._fw / 2 - ai.x, z: ai.y - this._fd / 2 }).map(s => this._sceneToWorld(s.x, s.z));
     ai.path = wp.length ? wp : [{ x: gw.x, y: gw.y }];
   }
 
@@ -24165,7 +24208,7 @@ export class ThreeDRenderer {
     // artefact this controller must not produce. Drop the goal and idle briefly;
     // _advanceAi re-picks within a few seconds.
     if (!cells) { this._aiNoGoal(ai); return; }
-    const wp = this._stringPull(cells, gs).map(s => this._sceneToWorld(s.x, s.z));
+    const wp = this._stringPull(cells, gs, { x: this._fw / 2 - ai.x, z: ai.y - this._fd / 2 }).map(s => this._sceneToWorld(s.x, s.z));
     ai.path = wp.length ? wp : [{ x: gw.x, y: gw.y }];
     const last = ai.path[ai.path.length - 1];
     ai.goalX = last.x; ai.goalY = last.y;
@@ -24667,8 +24710,14 @@ export class ThreeDRenderer {
           // position to the stand point in FRONT of the piece, so capturing it
           // from behind would drag it straight THROUGH the fridge / oven / desk.
           // Symmetric pieces (frontNx null) and the ambient anchors stay radial.
-          if (a.frontNx !== null && a.frontNz !== null &&
-              (p.x - a.x) * a.frontNx + (p.z - a.z) * a.frontNz <= 0) continue;
+          if (a.frontNx !== null && a.frontNz !== null) {
+            const ax = p.x - a.x, az = p.z - a.z;
+            const along = ax * a.frontNx + az * a.frontNz;
+            const inside = a.insideHw !== undefined && a.insideHd !== undefined
+              && Math.abs(along) <= a.insideHd
+              && Math.abs(ax * a.frontNz - az * a.frontNx) <= a.insideHw;
+            if (along <= 0 && !inside) continue;
+          }
           bd = dA; best = a;
         }
         if (best) {

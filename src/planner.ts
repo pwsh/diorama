@@ -1,5 +1,6 @@
 import { HassClient, type HaApi, type ForecastRecord,
          type HaDevice, type HaFloorReg, type HaAreaReg } from './ha-client.js';
+import { activeEditGesture } from './edit-gesture.js';
 import { parseHeadlines, type CalEvent } from './surfaces.js';
 import { SensorDiscovery } from './sensor-discovery.js';
 import { loadStore, saveStore, newId, repairFloor, defaultStore, STORE_KEY,
@@ -920,6 +921,7 @@ export class Planner extends EventTarget {
   private _undoStack: string[] = [];
   private _redoStack: string[] = [];
   private _lastSnapshotJson: string | null = null;
+  private _undoGesture: object | null = null;   // field edit that made the top undo step
   private static readonly UNDO_CAP = 50;
   private static readonly UNDO_BYTES_CAP = 8 * 1024 * 1024;
   get canUndo(): boolean { return this.uiMode === 'edit' && this._undoStack.length > 0; }
@@ -1532,6 +1534,18 @@ export class Planner extends EventTarget {
     const cur = JSON.stringify(this.store);
     if (this._lastSnapshotJson === null) { this._lastSnapshotJson = cur; return cur; }
     if (cur === this._lastSnapshotJson) return cur;   // no net change
+    const gesture = activeEditGesture();
+    if (gesture && gesture === this._undoGesture) {
+      // Next keystroke of the same field edit: keep the step already on the
+      // stack (it holds the state from BEFORE the edit) and move the baseline.
+      this._lastSnapshotJson = cur;
+      if (this._undoStack[this._undoStack.length - 1] === cur) {
+        this._undoStack.pop();                     // typed back to the original
+        this._undoGesture = null;
+      }
+      return cur;
+    }
+    this._undoGesture = gesture;
     this._undoStack.push(this._lastSnapshotJson);
     this._redoStack = [];                          // a fresh edit invalidates redo
     this._lastSnapshotJson = cur;
@@ -1570,6 +1584,7 @@ export class Planner extends EventTarget {
   // Reset the whole history to a clean baseline of the CURRENT store. Called on
   // every config load/switch/import (via _applyLoadedStore) + initial load.
   private _resetUndoHistory(): void {
+    this._undoGesture = null;
     this._undoStack = [];
     this._redoStack = [];
     this._lastSnapshotJson = JSON.stringify(this.store);
@@ -1626,6 +1641,7 @@ export class Planner extends EventTarget {
   }
 
   private _applyHistorySnapshot(json: string): void {
+    this._undoGesture = null;
     let remote: Store;
     try { remote = JSON.parse(json) as Store; } catch { return; }
     const before = this._integrationSigs();
@@ -7466,9 +7482,13 @@ export class Planner extends EventTarget {
   async clearPresenceHistoryData(): Promise<boolean> {
     this._presAccum.clear();
     this._presLastSampleAt = 0;
-    // Erase wins over any pending plan-move remap of that same history.
+    // Erase wins over any pending plan-move remap of that same history — and over
+    // one (or a flush) already RUNNING: bumping the epoch stops it before its next
+    // write, and waiting for it means a write in flight lands before the clear.
+    this._presEpoch++;
     this._presXf.clear(); this._presHeld = [];
     if (this._presRemapTimer) { clearTimeout(this._presRemapTimer); this._presRemapTimer = null; }
+    await Promise.allSettled([this._presRemapRun, this._presFlushRun]);
     const ok = await clearPresenceHistory();
     this.presenceHeat = null;
     this._presHeatKey = '';
@@ -7497,6 +7517,9 @@ export class Planner extends EventTarget {
   }> = [];
   private _presRemapTimer: ReturnType<typeof setTimeout> | null = null;
   private _presRemapBusy = false;
+  private _presEpoch = 0;                              // bumped by an erase
+  private _presRemapRun: Promise<unknown> = Promise.resolve();
+  private _presFlushRun: Promise<unknown> = Promise.resolve();
   private static readonly PRESENCE_REMAP_DEBOUNCE_MS = 1500;
 
   private _queuePresenceRemap(floorId: string, fn: (x: number, y: number) => { x: number; y: number }): void {
@@ -7525,7 +7548,14 @@ export class Planner extends EventTarget {
       return;
     }
     if (!this._presXf.size) return;
+    const run = this._remapPresence();
+    this._presRemapRun = run;
+    await run;
+  }
+
+  private async _remapPresence(): Promise<void> {
     this._presRemapBusy = true;
+    const epoch = this._presEpoch;
     const xf = this._presXf; this._presXf = new Map();
     const held = this._presHeld; this._presHeld = [];
     try {
@@ -7549,11 +7579,14 @@ export class Planner extends EventTarget {
         const fkeys = keys.filter(k => parseHistoryKey(k)?.floorId === floorId);
         const recs = await getPresenceRecords(fkeys);
         for (const r of recs) {
+          if (this._presEpoch !== epoch) return;
           const m = remap(decodePresenceCells(r), r.cols, r.rows, 0);
           await putPresenceRecord(makePresenceRecord(floorId, r.bucket, m, cols, rows, r.updatedAt));
         }
         for (const h of held) {
           if (h.entry.floorId !== floorId) continue;
+          if (this._presEpoch !== epoch) return;
+          if (!this.presenceHistoryEnabled()) continue;   // switched off: samples drop
           const m = remap(h.entry.map, h.entry.cols, h.entry.rows, h.from);
           if (m.size) await mergePresenceRecord(makePresenceRecord(floorId, h.entry.bucket, m, cols, rows, Date.now()));
         }
@@ -7652,11 +7685,18 @@ export class Planner extends EventTarget {
     const entries = [...this._presAccum.values()].filter(e => e.map.size > 0);
     this._presAccum.clear();
     if (entries.length === 0) return 0;
-    let written = 0;
-    for (const e of entries) {
-      const rec = makePresenceRecord(e.floorId, e.bucket, e.map, e.cols, e.rows, nowMs);
-      if (await mergePresenceRecord(rec)) written++;
-    }
+    const epoch = this._presEpoch;
+    const run = (async () => {
+      let n = 0;
+      for (const e of entries) {
+        if (this._presEpoch !== epoch) break;   // erased meanwhile
+        const rec = makePresenceRecord(e.floorId, e.bucket, e.map, e.cols, e.rows, nowMs);
+        if (await mergePresenceRecord(rec)) n++;
+      }
+      return n;
+    })();
+    this._presFlushRun = run;
+    const written = await run;
     this.presenceFlushes++;
     // The dirty-key bump — a FLUSH, exactly one of the two permitted triggers.
     // No emitConfig(): see the runtime-state comment (routine work never bumps

@@ -10,6 +10,7 @@
   // at human speed — NOT teleport — detour around furniture, arrive, then hold
   // still (no random wander). Same door+sofa nav layout as pathfind-test.
   const mod = await import('./assets/three-renderer.js');
+  { let a = 1; Math.random = () => { a = (a + 0x6D2B79F5) | 0; let t = Math.imul(a ^ (a >>> 15), 1 | a); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; }; }
   const r = new mod.ThreeDRenderer(document.getElementById('c'));
   await r.load();
 
@@ -81,10 +82,24 @@
     drift = Math.max(drift, Math.hypot(w.x - held0.x, w.y - held0.y)); }
   const held = drift < 700;
 
-  const pass = walked && noTeleport && doorOk && sofaOk && arrived && held;
+  // The walk pace is random, and it decides where the carrot stands when it meets
+  // the door jamb. A line-of-sight test that missed clipped corner cells left the
+  // figure stuck there on roughly every second pace — so try many.
+  const STARTS = 24; let reached = 0;
+  for (let k = 0; k < STARTS; k++) {
+    const key = 'ble_p' + k;
+    const at = (x, y) => ({ key, x, y, color: 0x26c6da, ble: true, avatar: 'adult' });
+    for (let i = 0; i < 6; i++) step([at(2300 + k * 20, 1500)]);
+    for (let i = 0; i < FRAMES; i++) step([at(goal.x, goal.y)]);
+    const w = navWorld(r._humanoids[key]);
+    if (Math.hypot(w.x - goal.x, w.y - goal.y) < 900) reached++;
+  }
+  const allPaces = reached === STARTS;
+
+  const pass = walked && noTeleport && doorOk && sofaOk && arrived && held && allPaces;
   window.__RESULT__ = { spawn, finalW, maxJump, crossings, sofaHits, drift,
                         walked, noTeleport, doorOk, sofaOk, arrived, held };
   document.title = `BLEWALK ${pass ? 'PASS' : 'FAIL'} walked=${walked} noTeleport=${noTeleport}(${maxJump|0}) ` +
-    `door=${doorOk}[${crossings.join(',')}] sofa=${sofaOk}(${sofaHits}) arrive=${arrived} held=${held}(${drift|0})`;
+    `door=${doorOk}[${crossings.join(',')}] sofa=${sofaOk}(${sofaHits}) arrive=${arrived} held=${held}(${drift|0}) paces=${reached}/${STARTS}`;
   performance.now = realNow;
 </script>

@@ -45,7 +45,7 @@ export function fmtLen(mm: number, imperial: boolean): string {
 export interface FloorBox { minX: number; minY: number; maxX: number; maxY: number; }
 export type FloorEdge = 'left' | 'right' | 'top' | 'bottom';
 
-// Bounding box of a floor's movable content (wall vertices + item centers),
+// Bounding box of a floor's movable content (wall / pool vertices + item centers),
 // world mm. Null when the floor is empty. Used to clamp a shrinking boundary
 // edge so no content is stranded outside the plan.
 export function floorContentBbox(f: Floor): FloorBox | null {
@@ -65,6 +65,15 @@ export function floorContentBbox(f: Floor): FloorBox | null {
   for (const it of f.bleProxies ?? []) acc(it.x, it.y);
   for (const it of f.doors ?? []) acc(it.x, it.y);
   for (const it of f.windows ?? []) acc(it.x, it.y);
+  // Wall plates, ceiling fixtures and yard fixtures. Ground paint and presence
+  // zones are left out on purpose: they are drawn up to (or past) the edge, and
+  // counting them would stop a floor with a full lawn from ever shrinking.
+  for (const list of [
+    f.alarmPanels, f.calendarPanels, f.thermostats, f.safetySensors, f.alertBeacons,
+    f.robots, f.cameras, f.projectors, f.valves, f.plugs, f.sprinklerZones,
+    f.flagpoles, f.solarPanels, f.infoCards, f.actionButtons,
+  ]) for (const it of list ?? []) acc(it.x, it.y);
+  for (const pl of f.pools ?? []) for (const pt of pl.points) acc(pt.x, pt.y);
   for (const rm of f.rooms ?? []) acc(rm.anchor.x, rm.anchor.y);
   for (const vd of f.voidAreas ?? []) for (const pt of vd.points) acc(pt.x, pt.y);
   return any ? { minX, minY, maxX, maxY } : null;
@@ -86,11 +95,12 @@ export function resolveFloorEdgeDrag(
   let w = startW, d = startD, tx = 0, ty = 0;
   if (edge === 'right') {
     let min = minSize;
-    if (bbox) min = Math.max(min, bbox.maxX + margin);
+    // Content already at / past the edge pins it; it must not push it outward.
+    if (bbox) min = Math.max(min, Math.min(startW, bbox.maxX + margin));
     w = Math.max(min, startW + delta);
   } else if (edge === 'top') {
     let min = minSize;
-    if (bbox) min = Math.max(min, bbox.maxY + margin);
+    if (bbox) min = Math.max(min, Math.min(startD, bbox.maxY + margin));
     d = Math.max(min, startD + delta);
   } else if (edge === 'left') {
     // Positive delta shrinks from the left; cap it so width stays >= minSize

@@ -938,12 +938,13 @@ chk('F3 no per-frame yaw step at a corner',
   'clean 1.2 m/s 90-deg corner: yaw rate must RAMP, not step. measured 0.137');
 
 // ── invariants that must survive all of the above ────────────────────────────
-chk('I1 spring still absorbs polyline corners', pm('spring_absorption_ratio_p99') >= 50,
-  pm('spring_absorption_ratio_p99'), '>= 50',
-  'carrot jerk / nav jerk at p99 — the whole point of the carrot-chaser. UNCHANGED, ' +
-  'and the second reason S6 is sampled: a single correct walk dips to 23.6 and would ' +
-  'fire this. Median-of-5 lands 57.27..142.7 (14.5 % margin); bypassing _springNav ' +
-  'gives exactly 1 on every walk');
+chk('I1 spring still absorbs polyline corners', pm('spring_absorption_ratio_p99') >= 20,
+  pm('spring_absorption_ratio_p99'), '>= 20',
+  'carrot jerk / nav jerk at p99 — the whole point of the carrot-chaser. RE-BASED ' +
+  '2026-12-29 from 50: exact line-of-sight removed the clipped-corner pushback, so the ' +
+  'NUMERATOR fell ~3x (carrot p99 6.5M..12.8M -> 2.0M..3.1M) while the rendered nav ' +
+  'jerk itself also halved (70k..94k -> 40k..60k). Median-of-5 now 46..56 over four ' +
+  'seeds; bypassing _springNav still gives exactly 1. I3 pins the improvement');
 chk('I2 rendered path never corners hard', pm('nav_dir_change_deg_per_frame','max') <= 55,
   pm('nav_dir_change_deg_per_frame','max'), '<= 55 deg/frame',
   'correct code 9.28..43.06 (median-of-5) — the old 25 fired on correct code (single ' +
@@ -951,9 +952,10 @@ chk('I2 rendered path never corners hard', pm('nav_dir_change_deg_per_frame','ma
   'spring-bypass control (162.3..179.2), and still well under the 80 deg/frame the ' +
   'RAW walker turns in one frame behind it — which is the comparison that gives this ' +
   'assertion its meaning, so it is NOT set at the geometric midpoint (83.6) here');
-chk('I3 A* polyline stays smooth', g(H3,'B_astar_polyline','nav_jerk_mm_s3','p99') <= 150000,
-  g(H3,'B_astar_polyline','nav_jerk_mm_s3','p99'), '<= 150000 mm/s^3',
-  'carrot walking a real string-pulled path. measured 67 175');
+chk('I3 A* polyline stays smooth', g(H3,'B_astar_polyline','nav_jerk_mm_s3','p99') <= 50000,
+  g(H3,'B_astar_polyline','nav_jerk_mm_s3','p99'), '<= 50000 mm/s^3',
+  'carrot walking a real string-pulled path (scripted, deterministic). measured 33 922; ' +
+  'the half-cell-sampled line of sight gave 67 175');
 chk('I4 gait settles when walking stops',
   (H4.events || []).every(e => e.amp_at_freeze_rad != null && e.amp_at_freeze_rad < 0.12 &&
                                Math.abs(e.hip_after_1s_rad) < 0.05),

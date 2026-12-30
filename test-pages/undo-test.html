@@ -20,13 +20,18 @@
      in-memory fake so IndexedDB isn't needed under headless virtual time):
        T=$(mktemp -d); cp -r src/* "$T"/
        cp test-pages/fake-avatar-store.ts "$T"/avatar-store.ts
-       npx esbuild "$T"/planner.ts    --bundle --format=esm --outfile=<harness>/planner.mod.js
+       printf "export * from './planner.js';\nexport { installEditGesture } from './edit-gesture.js';\n" > "$T"/undo-entry.ts
+       npx esbuild "$T"/undo-entry.ts --bundle --format=esm --outfile=<harness>/planner.mod.js
        npx esbuild "$T"/dom-utils.ts  --bundle --format=esm --outfile=<harness>/dom-utils.mod.js
 -->
 <script type="module">
   const V = '?v=' + Date.now();
-  const { Planner } = await import('./planner.mod.js' + V);
+  const P = await import('./planner.mod.js' + V);
+  const { Planner } = P;
   const { isEditableTarget } = await import('./dom-utils.mod.js' + V);
+  // One bundle, so the page installs the listeners of the SAME edit-gesture
+  // module instance the planner reads.
+  const { installEditGesture } = P;
 
   const results = [];
   const ok = (name, cond, extra = '') => results.push({ name, pass: !!cond, extra: String(extra) });
@@ -307,6 +312,47 @@
       p.undo();
       ok('m: next edit is one step', p.store.floors[0].name === 'Home' && !p.canUndo,
         `${p.store.floors[0].name}/${p.canUndo}`);
+    }
+
+    // (n) one undo step per text / colour field edit, not one per keystroke.
+    {
+      installEditGesture(document);
+      const { p } = await freshPlanner(makeStore([floor('f1', 'Home')]));
+      const F = () => p.store.floors[0];
+      const mk = (type) => {
+        const el = document.createElement('input'); el.type = type;
+        el.addEventListener('input', () => { F().name = el.value; p.save(); });
+        document.body.appendChild(el); return el;
+      };
+      const type = async (el, v) => { el.value = v; el.dispatchEvent(new InputEvent('input', { bubbles: true })); await sleep(5); };
+      const depth = () => p._undoStack.length;
+      const a = mk('text'), b = mk('text');
+      const base = depth(), orig = F().name;
+      for (const v of ['K', 'Ki', 'Kit', 'Kitchen']) await type(a, v);
+      ok('n: typing one name is ONE undo step', depth() === base + 1, depth() - base);
+      p.undo();
+      ok('n: undo restores the name from before typing', F().name === orig, F().name);
+      p.redo();
+      ok('n: redo restores the whole typed name', F().name === 'Kitchen', F().name);
+      let d = depth();
+      await type(a, 'Den'); await type(b, 'Hall');
+      ok('n: a different field is a new step', depth() === d + 2, depth() - d);
+      d = depth();
+      await type(b, 'Hall 2');
+      b.dispatchEvent(new Event('change', { bubbles: true }));
+      await type(b, 'Hall 3');
+      ok('n: committing ends the edit', depth() === d + 1, depth() - d);
+      d = depth();
+      document.body.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true }));
+      await type(b, 'Hall 4');
+      F().w += 100; p.save();
+      await type(b, 'Hall 5');
+      ok('n: a press elsewhere, and another edit in between, both split steps', depth() === d + 3, depth() - d);
+      d = depth();
+      document.body.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true }));
+      await type(b, 'Hall 5x'); await type(b, 'Hall 5');
+      ok('n: typing back to the original leaves no step', depth() === d, depth() - d);
+      a.remove(); b.remove();
     }
   } catch (err) {
     ok('harness threw', false, (err && err.stack) ? err.stack.split('\n').slice(0, 3).join(' | ') : String(err));

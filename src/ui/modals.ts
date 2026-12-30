@@ -4018,8 +4018,8 @@ export class SettingsDrawer extends LitElement {
       // Clamp only the dimension actually being edited — a rename must never
       // silently resize a floor that already sits below the content minimum.
       p.saveFloorEdit(f.id, name.trim() || 'Floor',
-                      nw === f.w ? f.w : Math.max(min.w, nw),
-                      nd === f.d ? f.d : Math.max(min.d, nd));
+                      nw === f.w ? f.w : Math.max(Math.min(min.w, Math.max(1000, f.w)), nw),
+                      nd === f.d ? f.d : Math.max(Math.min(min.d, Math.max(1000, f.d)), nd));
     };
     return html`
       <h3 style="font-size:12px;margin:0 0 8px">Floors</h3>

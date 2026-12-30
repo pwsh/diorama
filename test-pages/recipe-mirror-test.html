@@ -1,0 +1,87 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>RECIPEMIRROR …</title>
+<style>html,body{margin:0;background:#111;color:#cfd8dc;font:13px sans-serif}#c{width:640px;height:400px}</style>
+<div id="c"></div><pre id="rows"></pre>
+<!--
+  Custom-object / vehicle recipes: the 2D plan footprint must put every part on
+  the same side of the piece as the 3D build. The scene mirrors X (`_w`), so a
+  part at local +X stands on the world −X side; the plan used to draw it at +X.
+
+  The 3D side is measured from the REAL builder (world vertices mapped back to
+  plan mm), the 2D side from pixels painted by the REAL recipe projection under
+  the caller's own transform. Off-centre and yawed parts, several rotations.
+
+  Harness (from the repo root): dist/ plus one bundle:
+    npx esbuild src/canvas-render.ts --bundle --format=esm --outfile="$H"/canvas-render.mod.js
+  Run over http with software GL, as every renderer page.
+-->
+<script type="module">
+  const V = '?v=' + Date.now();
+  const CR = await import('./canvas-render.mod.js' + V);
+  const mod = await import('./assets/three-renderer.js' + V);
+  const r = new mod.ThreeDRenderer(document.getElementById('c'));
+  await r.load();
+  const rows = []; const ok = (n, c, d = '') => rows.push({ n, c: !!c, d });
+
+  const FW = 8000, FD = 6000;
+  const recipe = (rotY) => ({
+    id: 'rc', label: 'probe', w: 2000, h: 1200, ht: 600, color: 0x808080,
+    primitives: [
+      { shape: 'box', size: [2000, 100, 1200], pos: [0, 50, 0], color: '#0000ff' },
+      { shape: 'box', size: [700, 100, 120], pos: [550, 300, 250], rot: [0, rotY, 0], color: '#ff0000' },
+    ],
+  });
+  // Plan-mm centroid + long-axis direction (0..180°) of a point cloud.
+  const stats = (pts) => {
+    const n = pts.length, mx = pts.reduce((s, p) => s + p[0], 0) / n, my = pts.reduce((s, p) => s + p[1], 0) / n;
+    let a = 0, b = 0, c = 0;
+    for (const [x, y] of pts) { a += (x - mx) ** 2; b += (x - mx) * (y - my); c += (y - my) ** 2; }
+    return { x: mx, y: my, ang: ((Math.atan2(2 * b, a - c) / 2 * 180 / Math.PI) + 180) % 180 };
+  };
+  const angDiff = (p, q) => { const d = Math.abs(p - q) % 180; return Math.min(d, 180 - d); };
+
+  const measure3d = (piece, rec) => {
+    r.updateFloor({ id: 'f', name: 'F', w: FW, d: FD, walls: [], furniture: [piece], lights: [], switches: [], sensors: [],
+      motionSensors: [], envSensors: [], doors: [], windows: [], rooms: [], bg: null, model3d: null }, { preset: 'day' }, {}, [rec]);
+    r._scene.updateMatrixWorld(true);
+    const pts = [];
+    r._floorGroup.traverse(o => {
+      if (!o.isMesh || o.userData.outline || !o.material?.color) return;
+      const { r: R, g: G, b: B } = o.material.color;
+      if (!(R > 0.5 && G < 0.2 && B < 0.2) || o.geometry.type !== 'BoxGeometry') return;
+      const pos = o.geometry.attributes.position, v = o.position.clone();
+      for (let i = 0; i < pos.count; i++) {
+        v.fromBufferAttribute(pos, i).applyMatrix4(o.matrixWorld);
+        pts.push([FW / 2 - v.x, v.z + FD / 2]);
+      }
+    });
+    return pts.length ? stats(pts) : null;
+  };
+  const measure2d = (piece, rec) => {
+    const N = 500, sc = 0.15;                   // px per mm
+    const cv = document.createElement('canvas'); cv.width = cv.height = N;
+    const g = cv.getContext('2d', { willReadFrequently: true });
+    g.translate(N / 2, N / 2); g.rotate(piece.rotation * Math.PI / 180);
+    CR.drawFurniturePrimitiveLocal(g, piece, piece.w * sc / 2, piece.h * sc / 2, [rec]);
+    const d = g.getImageData(0, 0, N, N).data, pts = [];
+    for (let y = 0; y < N; y++) for (let x = 0; x < N; x++) {
+      const i = (y * N + x) * 4;
+      if (d[i] > 90) pts.push([piece.x + (x + 0.5 - N / 2) / sc, piece.y - (y + 0.5 - N / 2) / sc]);
+    }
+    return pts.length ? stats(pts) : null;
+  };
+
+  for (const rot of [0, 90, 200]) for (const yaw of [0, 35]) {
+    const rec = recipe(yaw);
+    const piece = { id: 'p', kind: 'block', customKindId: 'rc', x: 3000, y: 3500, w: 2000, h: 1200, rotation: rot };
+    const a = measure3d(piece, rec), b = measure2d(piece, rec);
+    const d = a && b ? Math.hypot(a.x - b.x, a.y - b.y) : NaN;
+    ok(`piece ${rot}°, part yaw ${yaw}°: part sits in the same place`, d < 25, a && b ? `3D ${a.x.toFixed(0)},${a.y.toFixed(0)} 2D ${b.x.toFixed(0)},${b.y.toFixed(0)}` : 'missing');
+    ok(`piece ${rot}°, part yaw ${yaw}°: part points the same way`, a && b && angDiff(a.ang, b.ang) < 2, a && b ? `3D ${a.ang.toFixed(1)}° 2D ${b.ang.toFixed(1)}°` : '');
+  }
+
+  const pass = rows.filter(x => x.c).length, all = pass === rows.length;
+  document.getElementById('rows').textContent = rows.map(x => `${x.c ? 'PASS' : 'FAIL'} ${x.n} ${x.d}`).join('\n');
+  document.title = `RECIPEMIRROR ${all ? 'PASS' : 'FAIL'} ${pass}/${rows.length}` + (all ? '' : ' | ' + rows.filter(x => !x.c).map(x => x.n + ' {' + x.d + '}').join('; '));
+</script>

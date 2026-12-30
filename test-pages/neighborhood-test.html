@@ -161,6 +161,21 @@
   ok('excl: road segments with midpoint inside are dropped', runs.every(run => run.every(p => Math.abs(p.x) > 0) ) && runs.reduce((n, r) => n + r.length, 0) < line.length + runs.length, JSON.stringify(runs.map(r => r.length)));
   ok('excl: no exclusion → single run unchanged', (() => { const r = NB.filterPolylineByExclusions(line, []); return r.length === 1 && r[0].length === 3; })());
 
+  {
+    // One long straight segment: its midpoint is OUTSIDE the mask, yet it crosses it.
+    const cut = NB.filterPolylineByExclusions([{ x: -10000, y: 0 }, { x: 50000, y: 0 }], [sq(0, 0, 1500)]);
+    ok('excl: a long segment is cut at the boundary, not kept or dropped whole',
+       JSON.stringify(cut) === JSON.stringify([[{ x: -10000, y: 0 }, { x: -1500, y: 0 }], [{ x: 1500, y: 0 }, { x: 50000, y: 0 }]]),
+       JSON.stringify(cut));
+    const two = NB.filterPolylineByExclusions([{ x: -9000, y: 0 }, { x: 9000, y: 0 }], [sq(-4000, 0, 1000), sq(4000, 0, 1000)]);
+    ok('excl: two masks on one segment → three runs', two.length === 3, two.length);
+    const miss = [{ x: -9000, y: 5000 }, { x: 0, y: 5000 }, { x: 9000, y: 5200 }];
+    const kept = NB.filterPolylineByExclusions(miss, [sq(0, 0, 1500)]);
+    ok('excl: an untouched road keeps its exact points', JSON.stringify(kept) === JSON.stringify([miss]));
+    ok('excl: a road wholly inside is dropped',
+       NB.filterPolylineByExclusions([{ x: -900, y: 0 }, { x: 900, y: 10 }], [sq(0, 0, 1500)]).length === 0);
+  }
+
   // — capBuildings nearest-N —
   const mk = (x) => ({ points: [{ x, y: 0 }, { x: x + 10, y: 0 }, { x: x + 10, y: 10 }, { x, y: 10 }], heightMm: 3000, baseMm: 0 });
   const many = [mk(5000), mk(100), mk(9000), mk(300), mk(50)];
