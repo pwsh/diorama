@@ -22,9 +22,8 @@ export interface ChangelogEntry {
 export const CHANGELOG_DISPLAY_COUNT = 10;
 
 export const CHANGELOG: ChangelogEntry[] = [
-  // DRAFT — bump package.json + tag when cutting v0.67.1
   {
-    version: 'v0.67.1', name: 'reachable', date: '2026-10-23',
+    version: 'v0.67.1', name: 'reachable', date: '2026-12-30',
     notes: [
       'Settings can be closed on phones again: the ✕ no longer hides under the status bar, it is a bigger tap target, and tapping outside the drawer or pressing Escape closes it',
       'Shared and private plans are safer: if Home Assistant cannot be read, an old or blank copy is never saved over the real plan, and your last edit is no longer lost when you leave the panel',

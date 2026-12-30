@@ -1,7 +1,6 @@
 # Project status & pick-up guide
 
-Last updated: 2026-12-29, at **v0.67.0** + unreleased work on main (drafted
-as v0.67.1 in `src/changelog.ts`; see the top ledger entries). This is the single document to read (alongside
+Last updated: 2026-12-29, at **v0.67.1**. This is the single document to read (alongside
 `CLAUDE.md`) to resume work with full context.
 
 ## Where things stand
@@ -467,7 +466,7 @@ instance.
 ### Shipped since the DESIGN-sims arc (reverse order)
 
 - **Second full review batch: deps, HA 2026.10–12, ~90 logic/perf fixes**
-  (2026-12-29; deployed to live HA, not released). Deps: three 0.188,
+  (2026-12-29; shipped in v0.67.1). Deps: three 0.188,
   vite 8.4.6 (critical dev-server advisory), TypeScript 7.1.2 — no source
   changes. HA child devices supported (area inheritance, battery siblings,
   mmWave enumeration, Bermuda). Fixes worth remembering:
