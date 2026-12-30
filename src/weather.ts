@@ -468,16 +468,13 @@ export async function fetchOpenMeteo(lat: number, lon: number): Promise<WeatherN
     };
     const c = j.current;
     if (!c) return null;
-    const numOM = (v: unknown): number | null => {
-      const n = Number(v); return isFinite(n) ? n : null;
-    };
     const base = parseOpenMeteoCurrent(c);
     // Tomorrow's daily code (index 1; index 0 is today). Forecast is framed as
     // day so a rainy tomorrow reads as 'rainy', not clear-night. Missing daily
     // block → undefined.
     const daily = Array.isArray(j.daily?.weather_code) ? j.daily!.weather_code as unknown[] : null;
-    const tomorrow = daily && daily.length > 1 ? Number(daily[1]) : NaN;
-    const forecastCondition = isFinite(tomorrow) ? wmoToCondition(tomorrow, true) : undefined;
+    const tomorrow = daily && daily.length > 1 ? numOM(daily[1]) : null;
+    const forecastCondition = tomorrow != null ? wmoToCondition(tomorrow, true) : undefined;
     // rainSoon from the 4-hour hourly block (single fetch): probability ≥ 60 or a
     // rain-ish weather_code within the horizon. Undefined when no hourly block.
     let rainSoon: boolean | undefined;
@@ -488,7 +485,7 @@ export async function fetchOpenMeteo(lat: number, lon: number): Promise<WeatherN
       const recs = times.map((tm, i) => ({
         datetime: openMeteoTimeIso(tm),
         precipitation_probability: numOM(probs[i]),
-        condition: isFinite(Number(codes[i])) ? wmoToCondition(Number(codes[i]), true) : undefined,
+        condition: numOM(codes[i]) != null ? wmoToCondition(Number(codes[i]), true) : undefined,
       }));
       rainSoon = forecastRainSoon(recs, Date.now());
     }
@@ -507,6 +504,13 @@ export function openMeteoTimeIso(tm: unknown): string {
   return String(tm);
 }
 
+// Open-Meteo sends JSON null for a variable the local model lacks. Number(null)
+// is 0, which read as 0 km visibility (= maximum fog) / 0° instead of "absent".
+function numOM(v: unknown): number | null {
+  if (v == null) return null;
+  const n = Number(v); return isFinite(n) ? n : null;
+}
+
 // Pure: normalize an Open-Meteo `current` block → the base WeatherNow (condition
 // + temp/wind + the W3 extended attributes incl. uvIndex). Forecast-derived
 // fields (forecastCondition / rainSoon) are overlaid by fetchOpenMeteo after,
@@ -515,18 +519,12 @@ export function openMeteoTimeIso(tm: unknown): string {
 // a unitless float; visibility is in metres.
 export function parseOpenMeteoCurrent(c: Record<string, unknown>): WeatherNow {
   const day = c.is_day === 1 || c.is_day === true;
-  const t = Number(c.temperature_2m);
-  const w = Number(c.wind_speed_10m);
-  const wb = Number(c.wind_direction_10m);
-  const numOM = (v: unknown): number | null => {
-    const n = Number(v); return isFinite(n) ? n : null;
-  };
   const vis = numOM(c.visibility);
   return {
     condition: wmoToCondition(Number(c.weather_code), day),
-    tempC: isFinite(t) ? t : null,
-    windKmh: isFinite(w) ? w : null,
-    windBearing: isFinite(wb) ? wb : null,
+    tempC: numOM(c.temperature_2m),
+    windKmh: numOM(c.wind_speed_10m),
+    windBearing: numOM(c.wind_direction_10m),
     isDay: day,
     stale: false,
     cloudCoverage: numOM(c.cloud_cover),
@@ -718,10 +716,7 @@ export function parseOpenMeteoForecast(
   j: OpenMeteoForecastJson,
 ): { hourly: ForecastRecord[]; daily: ForecastRecord[] } {
   const arr = (v: unknown): unknown[] => (Array.isArray(v) ? v : []);
-  const num = (v: unknown): number | undefined => {
-    const n = Number(v);
-    return isFinite(n) ? n : undefined;
-  };
+  const num = (v: unknown): number | undefined => numOM(v) ?? undefined;
   // Hourly: time / temperature_2m / precipitation_probability / weather_code / is_day.
   const hTime = arr(j.hourly?.time);
   const hTemp = arr(j.hourly?.temperature_2m);
@@ -748,7 +743,9 @@ export function parseOpenMeteoForecast(
   const daily: ForecastRecord[] = dTime.map((t, i) => {
     const code = num(dCode[i]);
     return {
-      datetime: String(t),
+      // Date-only → LOCAL midnight: `new Date('2026-07-20')` is UTC midnight,
+      // so the chip / TV weekday labels ran a day early west of UTC.
+      datetime: /^\d{4}-\d{2}-\d{2}$/.test(String(t)) ? `${t}T00:00` : String(t),
       condition: code == null ? undefined : wmoToCondition(code, true),
       temperature: num(dMax[i]),
       templow: num(dMin[i]),

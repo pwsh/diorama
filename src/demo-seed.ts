@@ -139,6 +139,7 @@ const LIGHT_ICON_KINDS = new Set<string>([
   'tiered', 'round', 'recessed', 'jar', 'oval', 'fan', 'fan_light', 'string',
   'under_cabinet', 'wall_sconce', 'step', 'flood', 'inground', 'ground_spot',
   'heatlamp', 'exhaust', 'exhaust_wall', 'exhaust_light',
+  'firepit_round', 'firepit_square', 'vanity_bar', 'vanity_hollywood', 'mirror_light',
 ]);
 
 export interface ModelKindInfo { isFurniture: boolean; isLight: boolean; }

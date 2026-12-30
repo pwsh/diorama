@@ -27,6 +27,10 @@ export const CHANGELOG: ChangelogEntry[] = [
     version: 'v0.67.1', name: 'reachable', date: '2026-10-23',
     notes: [
       'Settings can be closed on phones again: the ✕ no longer hides under the status bar, it is a bigger tap target, and tapping outside the drawer or pressing Escape closes it',
+      'Shared and private plans are safer: if Home Assistant cannot be read, an old or blank copy is never saved over the real plan, and your last edit is no longer lost when you leave the panel',
+      'Pools, sunken terraces and basement stairs show through lawns, yard fill and the surroundings ground instead of being buried under them',
+      'Wall plates (alarm, thermostat, plugs) can be pressed without grabbing the wall behind them, and locked items stay put',
+      'Sweet Home 3D imports keep furniture rotation, camera calibration works with 5+ points, album art loads on TV cards, and Home Assistant child devices are understood — plus many smaller fixes',
     ],
   },
   {

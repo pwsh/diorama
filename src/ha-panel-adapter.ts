@@ -200,6 +200,7 @@ export class HassPanelAdapter implements HaApi {
               .map(c => [String((c as unknown[])[0]), String((c as unknown[])[1])] as [string, string])
           : undefined,
         area_id: typeof d.area_id === 'string' ? d.area_id : null,
+        parent_device_id: typeof d.parent_device_id === 'string' ? d.parent_device_id : null,
       }));
     } catch { return []; }
   }

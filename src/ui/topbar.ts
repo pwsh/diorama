@@ -92,7 +92,7 @@ export class Topbar extends LitElement {
                   .value=${p.store.currentFloorId}
                   @change=${(e: Event) => p.switchFloor((e.target as HTMLSelectElement).value)}>
             ${floorsDisplayOrder(p.enabledFloors()).map(f => html`
-              <option value=${f.id}>
+              <option value=${f.id} ?selected=${f.id === p.store.currentFloorId}>
                 ${f.name} — ${fmtLen(f.w, p.store.imperial)} × ${fmtLen(f.d, p.store.imperial)}
               </option>
             `)}

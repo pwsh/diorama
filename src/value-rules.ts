@@ -75,11 +75,12 @@ export function ruleMatches(rule: ValueRule, raw: string): boolean {
       const lo = Math.min(v, v2), hi = Math.max(v, v2);
       return n >= lo && n <= hi;
     }
+    // (strict on the rule side too — parseFloat made value "14:35" equal state "14")
     case 'eq':
-      if (!isNaN(n) && !isNaN(v)) return n === v;
+      if (!isNaN(n) && !isNaN(strictNumber(String(rule.value)))) return n === v;
       return String(raw) === String(rule.value);
     case 'neq':
-      if (!isNaN(n) && !isNaN(v)) return n !== v;
+      if (!isNaN(n) && !isNaN(strictNumber(String(rule.value)))) return n !== v;
       return String(raw) !== String(rule.value);
     case 'contains':
       return String(raw).toLowerCase().includes(String(rule.value).toLowerCase());
@@ -259,13 +260,28 @@ const pad2 = (n: number) => (n < 10 ? '0' + n : '' + n);
 
 interface DateParts { Y: number; Mo: number; D: number; H: number; Mi: number; S: number; dow: number; }
 
+// Intl formatters are expensive to construct and a zoned clock card formats every
+// 2D frame, so keep one per zone (null = invalid zone). Bounded: cleared when full.
+const _dtfCache = new Map<string, Intl.DateTimeFormat | null>();
+function zoneFormatter(timeZone: string): Intl.DateTimeFormat | null {
+  const hit = _dtfCache.get(timeZone);
+  if (hit !== undefined) return hit;
+  let dtf: Intl.DateTimeFormat | null = null;
+  try {
+    dtf = new Intl.DateTimeFormat('en-US', {
+      timeZone, year: 'numeric', month: '2-digit', day: '2-digit',
+      hour: '2-digit', minute: '2-digit', second: '2-digit', weekday: 'short', hour12: false,
+    });
+  } catch { /* unknown zone → local time */ }
+  if (_dtfCache.size >= 64) _dtfCache.clear();
+  _dtfCache.set(timeZone, dtf);
+  return dtf;
+}
+
 function partsOf(now: Date, timeZone?: string): DateParts {
-  if (timeZone) {
+  const dtf = timeZone ? zoneFormatter(timeZone) : null;
+  if (dtf) {
     try {
-      const dtf = new Intl.DateTimeFormat('en-US', {
-        timeZone, year: 'numeric', month: '2-digit', day: '2-digit',
-        hour: '2-digit', minute: '2-digit', second: '2-digit', weekday: 'short', hour12: false,
-      });
       const map: Record<string, string> = {};
       for (const p of dtf.formatToParts(now)) map[p.type] = p.value;
       const H = parseInt(map.hour, 10);

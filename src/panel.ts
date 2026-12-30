@@ -237,10 +237,9 @@ class DioramaPanel extends HTMLElement {
       this._app = null;
       const p = this._planner as (Planner & { dispose?: () => void }) | null;
       this._planner = null;
+      // dispose() closes the adapter itself — possibly a moment later, once a
+      // shared-plan save in flight has finished, so don't close it here.
       try { p?.dispose?.(); } catch (err) { console.warn('diorama panel: dispose failed', err); }
-      // Planner.dispose() closes its hass; close explicitly too in case the
-      // Planner predates dispose(). Both are idempotent.
-      try { this._adapter.close(); } catch { /* ignore */ }
       this._adapter = new HassPanelAdapter();
       this._lastH = -1; this._sig = '';
     }, 0);

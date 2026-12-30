@@ -185,7 +185,7 @@ export class DioramaCardEditor extends LitElement {
               ${grp.defs.map(d => html`
                 <label style="display:flex;align-items:center;gap:6px;font-size:11px;
                               color:var(--text-dim,#8aa);cursor:pointer">
-                  <input type="checkbox" .checked=${L[d.key] !== false}
+                  <input type="checkbox" .checked=${layerIsOn(L, d.key)}
                          @change=${(e: Event) => {
                            const nl = this._explicitLayers(L);
                            nl[d.key] = (e.target as HTMLInputElement).checked;

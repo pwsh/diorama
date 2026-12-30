@@ -339,6 +339,7 @@ export class Canvas2D extends LitElement {
         e.preventDefault();
         const t = e.touches[0];
         this._tap = { x: t.clientX, y: t.clientY, t: performance.now(), moved: false };
+        this._panEnded = false;   // a mouse pan's unconsumed latch must not eat this tap
         markTouchPress();   // 12 px touch slop for the click-vs-drag decision
         onCanvasMouseDown(this.planner, this._canvas, this._view, toEvt(t));
       } else if (e.touches.length === 2) {
@@ -449,6 +450,9 @@ export class Canvas2D extends LitElement {
       if (touchStopping) e.stopPropagation();
       touchStopping = false;
       this._pinch = null;
+      // An unmoved press the OS stole must not count as a click on release (it would
+      // toggle the light / fire the button under it) — abandon it instead.
+      if (this._tap && !this._tap.moved) cancelCanvasDrag(this.planner);
       this._tap = null;  // OS stole the gesture → not a tap
       if (e.touches.length === 0) onCanvasMouseUp(this.planner, this._canvas);
     });
@@ -637,7 +641,12 @@ export class Canvas2D extends LitElement {
   private _ensureBg(): HTMLImageElement | null {
     const bg = this.planner.floor().bg;
     if (!bg?.dataUrl) { this._bgImg = null; this._bgUrl = null; return null; }
-    if (this._bgUrl === bg.dataUrl && this._bgImg) return this._bgImg;
+    if (this._bgUrl === bg.dataUrl && this._bgImg) {
+      // Adopt the live instance: after an undo / reload the strings are equal but
+      // distinct, and every frame would re-compare megabytes of base64.
+      this._bgUrl = bg.dataUrl;
+      return this._bgImg;
+    }
     const img = new Image();
     this._bgUrl = bg.dataUrl;
     this._bgImg = img;

@@ -1,5 +1,5 @@
 import { HassClient, type HaApi, type ForecastRecord,
-         type HaFloorReg, type HaAreaReg } from './ha-client.js';
+         type HaDevice, type HaFloorReg, type HaAreaReg } from './ha-client.js';
 import { parseHeadlines, type CalEvent } from './surfaces.js';
 import { SensorDiscovery } from './sensor-discovery.js';
 import { loadStore, saveStore, newId, repairFloor, defaultStore, STORE_KEY,
@@ -974,6 +974,10 @@ export class Planner extends EventTarget {
   private _areaNameById: Record<string, string> = {};       // area_id → display name
   private _entityAreaDirect: Record<string, string> = {};   // entity_id → entity-level area_id
   private _deviceArea: Record<string, string> = {};         // device_id → area_id
+  // HA child devices: child device_id → parent_device_id. A child carries no
+  // connections and, with a null area, sits in its parent's area.
+  private _deviceParent: Record<string, string> = {};
+  private _deviceKids: Record<string, string[]> = {};       // the inverse (batteryFor reads it per frame)
   private _areaRegLoaded = false;
   private _areaRegPromise: Promise<void> | null = null;
 
@@ -1474,13 +1478,19 @@ export class Planner extends EventTarget {
     if (!this._suppressHaSave) this._lastLocalEditAt = Date.now();
     // Neighborhood property exclusion follows a floor resize (cheap key compare).
     this._maybeReextractNeighborhoodForFootprint();
+    this._reapplyGeoConsumers();
     // Local cache (diorama:store:v1) is the ACTIVE config body — written
     // immediately so it survives reload / paints instantly next load.
+    if (this._bodyUnread) return;   // a placeholder plan — see the field
     try { localStorage.setItem(STORE_KEY, json); } catch { /* ignore */ }
     // HA is the source of truth: debounce a push so rapid edits (drag, slider)
     // don't hammer the WS. Skip while applying an HA payload to avoid a save
     // loop right after fetching.
     if (this._suppressHaSave) return;
+    // Selection / current floor alone never republishes a SHARED plan: merely
+    // clicking a floor would push this tab's (possibly older) copy over another
+    // user's newer edits, and make every other client reload.
+    if (opts?.undo === false && this.isSharedConfig(this.activeConfigId)) return;
     if (this._haSaveTimer) clearTimeout(this._haSaveTimer);
     this._haSaveTimer = setTimeout(() => {
       this._haSaveTimer = null;
@@ -1492,7 +1502,7 @@ export class Planner extends EventTarget {
   // write piggybacks on the (debounced) body write so it's naturally throttled.
   // Never writes the legacy `diorama` key.
   private async _flushSave(): Promise<void> {
-    if (!this.hass) return;
+    if (!this.hass || this._bodyUnread) return;
     const id = this.activeConfigId;
     // A SHARED active config persists to the shared files, never to this
     // user's user_data (another HA user may be the one who created it).
@@ -1968,7 +1978,11 @@ export class Planner extends EventTarget {
     this._visHandler = null;
     this._visListenerBound = false;
     const hass = this.hass;
-    try { hass?.close?.(); } catch { /* ignore */ }
+    const close = (): void => { this._sharedDraining = false; try { hass?.close?.(); } catch { /* ignore */ } };
+    // A shared publish is several round trips (body chunks, index, read-back);
+    // closing now would drop the last edit, so let it finish first.
+    if (this._sharedFlushes > 0) { this._sharedDraining = true; void this._sharedFlush.then(close, close); }
+    else close();
   }
 
   // ── Avatar packs ──────────────────────────────────────────────────────────
@@ -2173,6 +2187,7 @@ export class Planner extends EventTarget {
   private _visListenerBound = false;
 
   private _onStates(states: Record<string, HassState>, changedId?: string): void {
+    if (this._disposed) return;   // connection may outlive dispose() while a shared publish drains
     if (changedId === undefined) {
       const devices = this.disc.listDevices(states);
       const devKey = devices.join('\x00');
@@ -2359,7 +2374,17 @@ export class Planner extends EventTarget {
     if (!this.hass || this._haStoreLoaded) return;
     this._haStoreLoaded = true;
     try {
-      await this._loadConfigs();
+      if (await this._loadConfigs() || this._disposed) return;
+      // Not readable yet. A device with its own cached plan keeps showing (and
+      // saving) THAT under its own id; one without has only a blank placeholder.
+      let cached = false;
+      try { cached = localStorage.getItem(STORE_KEY) !== null; } catch { /* no storage */ }
+      if (!cached) this._bodyUnread = true;
+      console.warn('HA storage could not be read — retrying.');
+      this._retrySyncTimers.push(setTimeout(() => {
+        this._haStoreLoaded = false;
+        void this._loadFromHa();
+      }, 5000));
     } catch (err) {
       console.warn('HA storage load failed (using local cache):', err);
     }
@@ -2367,85 +2392,127 @@ export class Planner extends EventTarget {
 
   // Config load order: index (HA → cache → migrate) then the ACTIVE body
   // (HA → active-body cache), applied through the shared normalization.
-  private async _loadConfigs(): Promise<void> {
-    if (!this.hass) return;
-    let index = await this.hass.getUserData<ConfigIndex>(Planner.INDEX_KEY);
+  // configIndex / activeConfigId / the index mirror change only once the body is
+  // in hand: until then the screen (and the body cache) hold the plan of the OLD
+  // activeConfigId, and a save landing meanwhile must go there.
+  // Returns false, with nothing changed, when HA's storage could not be read.
+  private async _loadConfigs(): Promise<boolean> {
+    if (!this.hass) return true;
+    const sharedReady = this._refreshSharedIndexOnly();   // never rejects
+    let index = await this._readUserData<ConfigIndex>(Planner.INDEX_KEY);
+    if (index) this._indexRead = true;
     if (!index || !Array.isArray(index.configs) || index.configs.length === 0) {
       index = loadConfigsCache();
     }
     if (!index || !Array.isArray(index.configs) || index.configs.length === 0) {
       index = await this._migrateLegacy();
+      if (!index) return false;
     }
     // Shared configurations (www/diorama/shared/) — fetched BEFORE the active id
     // is validated, because the last-active config may be a shared one this
     // user has no user_data entry for. Inert offline / unreachable.
-    await this._refreshSharedIndexOnly();
+    await sharedReady;
     if (!index.configs.some(c => c.id === index!.activeId) && !this.isSharedConfig(index.activeId)) {
       index.activeId = index.configs[0].id;
     }
+    // Does this device's body cache hold THIS config?
+    let cachedHere = false;
+    try {
+      cachedHere = loadConfigsCache()?.activeId === index.activeId && localStorage.getItem(STORE_KEY) !== null;
+    } catch { /* no storage */ }
+    let body = await this._loadBody(index.activeId);
+    if (this._loadedSharedAt === Planner.SHARED_UNREAD && !cachedHere
+        && this.isSharedConfig(index.activeId) && !index.configs.some(c => c.id === index!.activeId)) {
+      // A shared-only active config whose file can't be read right now and that
+      // this device has no cached copy of: fall back to this user's first own
+      // config (_loadBody only had a blank default to offer).
+      index.activeId = index.configs[0].id;
+      body = await this._loadBody(index.activeId);
+    }
+    if (!body && this._loadedUnread) return false;
     this.configIndex = index;
     this.activeConfigId = index.activeId;
     saveConfigsCache(index);
-    let body = await this._loadBody(index.activeId);
-    if (!body && this.isSharedConfig(index.activeId) && !index.configs.some(c => c.id === index!.activeId)) {
-      // A shared-only active config whose file can't be read right now: fall
-      // back to this user's first own config rather than seeding a blank body.
-      index.activeId = index.configs[0].id;
-      this.activeConfigId = index.activeId;
-      saveConfigsCache(index);
-      body = await this._loadBody(index.activeId);
-    }
     this._startSharedPoll();
     if (body) {
       this._applyLoadedStore(body);
     } else {
       // Nothing stored anywhere for the active id — promote the current cache.
+      this._bodyUnread = false;
       await this._writeBody(index.activeId, this.store);
       this._reconfigureWeather();
       this.emitConfig();
     }
+    return true;
+  }
+
+  // What is on screen is a blank placeholder: the active config's stored body
+  // could not be read and this device has no cached plan. Nothing may be saved
+  // until a load succeeds, or the blank would overwrite the real plan.
+  private _bodyUnread = false;
+  private _loadedUnread = false;   // _loadBody's last null meant "unreadable", not "absent"
+  private _indexRead = false;      // HA has returned a registry index this session
+
+  // getUserData answers null both for "nothing stored" and for a failed request
+  // (e.g. the socket dropped mid-read), so a null is asked for once more.
+  private async _readUserData<T>(key: string): Promise<T | null> {
+    if (!this.hass) return null;
+    return await this.hass.getUserData<T>(key) ?? await this.hass.getUserData<T>(key);
   }
 
   // First-run migration: the legacy single-store `diorama` key becomes config
   // { id:'default', name:'Default' } (body copied to diorama-cfg-default, index
   // written). Legacy key is LEFT in place but never written again. If legacy is
   // empty, seed the default body from the current (cached / default) store.
-  private async _migrateLegacy(): Promise<ConfigIndex> {
+  // null = HA refused the write (so the empty reads before it prove nothing).
+  private async _migrateLegacy(): Promise<ConfigIndex | null> {
     let base = this.store;
     if (this.hass) {
-      const legacy = await this.hass.getUserData<Store>(Planner.HA_STORE_KEY);
+      const legacy = await this._readUserData<Store>(Planner.HA_STORE_KEY);
       if (legacy && Array.isArray(legacy.floors) && legacy.floors.length > 0) base = legacy;
     }
     const index: ConfigIndex = {
       version: 1, activeId: 'default',
       configs: [{ id: 'default', name: 'Default', updatedAt: Date.now() }],
     };
-    await this._writeBody('default', base);
+    if (await this._writeBody('default', base) === false) return null;
     await this.hass?.setUserData(Planner.INDEX_KEY, index);
     return index;
   }
 
   // Read a config body from HA; fall back to the active-body cache only for the
-  // active id (that's the one diorama:store:v1 mirrors). null if nowhere.
+  // active id (that's the one diorama:store:v1 mirrors). null if nowhere, or —
+  // with _loadedUnread set — if HA could not be read.
   private async _loadBody(id: string): Promise<Store | null> {
+    this._loadedUnread = false;
     if (!this.hass) return null;
+    this._loadedSharedAt = Planner.SHARED_UNREAD;
     if (this.isSharedConfig(id)) {
+      await this._sharedFlush;   // our own publish may still be writing this file
       const sb = await this._fetchSharedBody(id);
-      if (sb) { this._activeSharedAt = sb.updatedAt; return sb.store; }
+      if (sb) { this._loadedSharedAt = sb.updatedAt; return sb.store; }
+      // Unreadable: what follows is a possibly months-old private copy / cache.
+      // Fine to LOOK at, but SHARED_UNREAD keeps _flushShared from publishing it.
     }
-    const remote = await this.hass.getUserData<Store>(cfgBodyKey(id));
+    const remote = await this._readUserData<Store>(cfgBodyKey(id));
     if (remote && Array.isArray(remote.floors) && remote.floors.length > 0) return remote;
-    if (id === this.activeConfigId) {
+    // An index HA served before and no longer does = storage is unreachable.
+    this._loadedUnread = remote === null && this._indexRead
+      && await this._readUserData(Planner.INDEX_KEY) === null;
+    let haveCache = false;
+    try { haveCache = localStorage.getItem(STORE_KEY) !== null; } catch { /* no storage */ }
+    // (without a cache loadStore() is a blank default)
+    if (id === this.activeConfigId && (haveCache || !this._loadedUnread)) {
       const cached = loadStore();
       if (cached && Array.isArray(cached.floors) && cached.floors.length > 0) return cached;
     }
     return null;
   }
 
-  private async _writeBody(id: string, store: Store): Promise<void> {
-    if (!this.hass) return;
-    try { await this.hass.setUserData(cfgBodyKey(id), store); }
-    catch (err) { console.warn('config body write failed:', err); }
+  private async _writeBody(id: string, store: Store): Promise<boolean> {
+    if (!this.hass) return false;
+    try { return await this.hass.setUserData(cfgBodyKey(id), store); }
+    catch (err) { console.warn('config body write failed:', err); return false; }
   }
 
   // Apply a loaded / imported / switched Store through the SAME normalization
@@ -2461,6 +2528,9 @@ export class Planner extends EventTarget {
     // fire afterwards and push the stale pre-load body over the fresh one.
     // Every registry-op caller already flushes deliberately before getting here.
     if (this._haSaveTimer) { clearTimeout(this._haSaveTimer); this._haSaveTimer = null; }
+    this._activeSharedAt = this._loadedSharedAt;
+    this._loadedSharedAt = Planner.SHARED_UNREAD;
+    this._bodyUnread = false;
     this._storeRev++;   // a whole new store — every binding-derived set is stale
     this._suppressHaSave = true;
     try {
@@ -2722,7 +2792,7 @@ export class Planner extends EventTarget {
 
   // Explicit immediate write of the active config (cancels the debounce).
   async saveConfigNow(): Promise<void> {
-    if (this.uiMode !== 'edit') return;
+    if (this.uiMode !== 'edit' || this._bodyUnread) return;
     if (this._haSaveTimer) { clearTimeout(this._haSaveTimer); this._haSaveTimer = null; }
     saveStore(this.store);
     await this._flushSave();
@@ -2741,19 +2811,30 @@ export class Planner extends EventTarget {
     const loaded = await this._loadBody(id);
     // A shared config whose file can't be read must NOT fall back to a blank
     // store — the next save would publish that blank over everyone's plan.
-    if (!loaded && this.isSharedConfig(id)) {
+    // Nor to this user's own pre-share copy, for the same reason.
+    if (this._loadedSharedAt === Planner.SHARED_UNREAD && this.isSharedConfig(id)) {
       this.sharedLastError = 'Could not read the shared configuration file — not switched.';
       this.emitConfig();
       return;
     }
+    // Same for a private one: a blank would be saved over the unread plan.
+    if (!loaded && this._loadedUnread) {
+      console.warn('Could not read that configuration from Home Assistant — not switched.');
+      this.emitConfig();
+      return;
+    }
+    // Edits made while the body loaded still belong to the OLD config.
+    if (this._haSaveTimer) { clearTimeout(this._haSaveTimer); this._haSaveTimer = null; await this._flushSave(); }
     const body = loaded ?? defaultStore();
+    // Id and store change in the SAME tick (here and in every op below): a save
+    // firing between them would write the old plan under the new id.
     this.activeConfigId = id;
     this.configIndex.activeId = id;
     saveConfigsCache(this.configIndex);
-    await this.hass?.setUserData(Planner.INDEX_KEY, this.configIndex);
     // _applyLoadedStore rewrites the diorama:store:v1 cache to the new body, so
     // a stale cache from config A never paints config B's session.
     this._applyLoadedStore(body);
+    await this.hass?.setUserData(Planner.INDEX_KEY, this.configIndex);
   }
 
   // Clone the current store under a new id + switch to it.
@@ -2768,8 +2849,8 @@ export class Planner extends EventTarget {
     this.configIndex.activeId = id;
     this.activeConfigId = id;
     saveConfigsCache(this.configIndex);
-    await this.hass?.setUserData(Planner.INDEX_KEY, this.configIndex);
     this._applyLoadedStore(clone);
+    await this.hass?.setUserData(Planner.INDEX_KEY, this.configIndex);
     return id;
   }
 
@@ -2789,8 +2870,8 @@ export class Planner extends EventTarget {
     this.configIndex.activeId = id;
     this.activeConfigId = id;
     saveConfigsCache(this.configIndex);
-    await this.hass?.setUserData(Planner.INDEX_KEY, this.configIndex);
     this._applyLoadedStore(fresh);
+    await this.hass?.setUserData(Planner.INDEX_KEY, this.configIndex);
     return id;
   }
 
@@ -2814,8 +2895,8 @@ export class Planner extends EventTarget {
     this.configIndex.activeId = id;
     this.activeConfigId = id;
     saveConfigsCache(this.configIndex);
-    await this.hass?.setUserData(Planner.INDEX_KEY, this.configIndex);
     this._applyLoadedStore(fresh);
+    await this.hass?.setUserData(Planner.INDEX_KEY, this.configIndex);
     return { ok: true, id };
   }
 
@@ -2825,7 +2906,7 @@ export class Planner extends EventTarget {
     if (sh && name) {
       // Shared: the name lives in the shared index (updatedAt unchanged — the
       // body didn't change, so other clients must not reload for a rename).
-      await this._writeSharedIndexEntry({ ...sh, name }, false);
+      await this._writeSharedIndexEntry(id, prev => prev ? { ...prev, name } : null, false);
     }
     const meta = this.configIndex.configs.find(c => c.id === id);
     if (!meta) { if (sh) this.emitConfig(); return; }
@@ -2845,22 +2926,28 @@ export class Planner extends EventTarget {
     if (!this.configIndex.configs.some(c => c.id === id)) return;
     if (this.isSharedConfig(id)) return;   // unshare first (deleting would orphan everyone's copy)
     const wasActive = id === this.activeConfigId;
-    if (wasActive && this._haSaveTimer) { clearTimeout(this._haSaveTimer); this._haSaveTimer = null; }
+    const first = this.configIndex.configs.find(c => c.id !== id)!.id;
+    let body: Store | null = null;
+    if (wasActive) {
+      // Read the plan we land on FIRST (while the body cache still belongs to the
+      // deleted id, so it can't be mistaken for this one); unreadable = no delete.
+      body = await this._loadBody(first);
+      if (!body && this._loadedUnread) {
+        console.warn('Could not read the remaining configuration — nothing deleted.');
+        return;
+      }
+      if (this._haSaveTimer) { clearTimeout(this._haSaveTimer); this._haSaveTimer = null; }
+    }
     try { await this.hass?.setUserData(cfgBodyKey(id), {}); } catch { /* best effort */ }
     this.configIndex.configs = this.configIndex.configs.filter(c => c.id !== id);
     if (wasActive) {
-      const first = this.configIndex.configs[0].id;
       this.configIndex.activeId = first;
       this.activeConfigId = first;
     }
     saveConfigsCache(this.configIndex);
+    if (wasActive) this._applyLoadedStore(body ?? defaultStore());
     await this.hass?.setUserData(Planner.INDEX_KEY, this.configIndex);
-    if (wasActive) {
-      const body = await this._loadBody(this.activeConfigId) ?? defaultStore();
-      this._applyLoadedStore(body);
-    } else {
-      this.emitConfig();
-    }
+    if (!wasActive) this.emitConfig();
   }
 
   // Full export envelope. Serializes the WHOLE store (nothing stripped) +
@@ -2931,8 +3018,8 @@ export class Planner extends EventTarget {
     this.configIndex.activeId = id;
     this.activeConfigId = id;
     saveConfigsCache(this.configIndex);
-    await this.hass?.setUserData(Planner.INDEX_KEY, this.configIndex);
     this._applyLoadedStore(clone);
+    await this.hass?.setUserData(Planner.INDEX_KEY, this.configIndex);
     return { ok: true, id };
   }
 
@@ -2968,16 +3055,26 @@ export class Planner extends EventTarget {
   private _sharedTimer: ReturnType<typeof setInterval> | null = null;
   // updatedAt of the shared version the ACTIVE config was loaded from / last
   // written as. A shared index stamp that differs = another user's edit.
-  private _activeSharedAt = 0;
+  // SHARED_UNREAD = what is on screen did NOT come from the shared file, so it
+  // must never be published over it (the next poll reloads instead).
+  private static readonly SHARED_UNREAD = -1;
+  private _activeSharedAt = Planner.SHARED_UNREAD;
+  // The stamp _loadBody just read; _applyLoadedStore adopts it with the store.
+  private _loadedSharedAt = Planner.SHARED_UNREAD;
   private _lastLocalEditAt = 0;
   private _activeNameHint: string | null = null;
   // Shared writes are SERIALIZED: two overlapping flushes of the same file
   // would interleave chunks (the script then rejects the sequence).
   private _sharedChain: Promise<unknown> = Promise.resolve();
   private _sharedBusy = 0;
+  // Whole publishes (body + index) in flight, and a promise for all of them.
+  private _sharedFlushes = 0;
+  private _sharedFlush: Promise<unknown> = Promise.resolve();
+  private _sharedDraining = false;   // disposed, but a publish is still finishing
+  private _sharedIndexRev = 0;       // bumped by our own index writes
 
   get sharingAvailable(): boolean {
-    return !!this.hass && !this.isOffline && !this._disposed
+    return !!this.hass && !this.isOffline && (!this._disposed || this._sharedDraining)
       && typeof globalThis.fetch === 'function';
   }
   isSharedConfig(id: string): boolean {
@@ -3032,6 +3129,10 @@ export class Planner extends EventTarget {
   private async _fetchSharedIndex(): Promise<SharedIndex | null> {
     const r = await this._fetchShared(SHARED_INDEX_NAME, Date.now());
     if (r.status === 'fail') return null;
+    // A proxy / login page answering 200 also reads as 'missing'. An index we
+    // have already read doesn't vanish — treating it as empty would let the next
+    // read-modify-write drop everyone else's entries.
+    if (r.status === 'missing' && this._sharedIndex?.configs.length) return null;
     return r.status === 'ok' ? parseSharedIndex(r.json) : { version: 1, configs: [] };
   }
 
@@ -3054,8 +3155,9 @@ export class Planner extends EventTarget {
   }
   private async _refreshSharedIndexOnly(): Promise<boolean> {
     if (!this.sharingAvailable) return false;
+    const rev = this._sharedIndexRev;
     const idx = await this._fetchSharedIndex();
-    if (!idx) return false;
+    if (!idx || rev !== this._sharedIndexRev) return false;   // failed, or older than our own write
     const changed = this._sharedSig(idx) !== this._sharedSig(this._sharedIndex);
     const prev = this._sharedIndex?.configs.find(c => c.id === this.activeConfigId);
     if (prev) this._activeNameHint = prev.name;
@@ -3071,19 +3173,25 @@ export class Planner extends EventTarget {
     if (!this.configIndex || !this.sharingAvailable) return;
     const changed = await this._refreshSharedIndexOnly();
     const e = this._sharedIndex?.configs.find(c => c.id === this.activeConfigId);
-    const editing = this._haSaveTimer !== null || this._sharedBusy > 0
-      || Date.now() - this._lastLocalEditAt < 5000 || !!this.drag || !!this.editZone;
-    if (e && e.updatedAt !== this._activeSharedAt && !editing) {
+    if (e && e.updatedAt !== this._activeSharedAt && !this._sharedEditing()) {
       const sb = await this._fetchSharedBody(e.id);
       // Re-check: the user may have switched / edited while the body loaded.
-      if (sb && this.activeConfigId === e.id && this._haSaveTimer === null && this._sharedBusy === 0
-          && Date.now() - this._lastLocalEditAt >= 5000) {
+      if (sb && this.activeConfigId === e.id && !this._sharedEditing()) {
         this._activeSharedAt = sb.updatedAt;
         this._applyRemoteSharedBody(sb.store);
         return;   // _applyRemoteSharedBody emitted
       }
     }
     if (changed) this.emitConfig();
+  }
+
+  // Pending / in-flight write, a recent edit, or an unfinished gesture (a drag,
+  // or a half-drawn wall / polygon the reload would discard).
+  private _sharedEditing(): boolean {
+    return this._haSaveTimer !== null || this._sharedBusy > 0 || this._sharedFlushes > 0
+      || Date.now() - this._lastLocalEditAt < 5000 || this.mmwaveSyncBlocked()
+      || !!(this.drawingWall || this.drawingPresenceZone || this.drawingGroundArea || this.drawingVoidArea
+        || this.drawingPath || this.drawingPoolArea || this.drawingExclusion || this.drawingRuler);
   }
 
   // Swap in another user's newer version of the active shared config, keeping
@@ -3147,20 +3255,26 @@ export class Planner extends EventTarget {
     return true;
   }
 
-  // Read-modify-write the shared index with one entry upserted (or removed when
-  // `entry` is a string id). Re-reads first so other users' entries survive;
-  // then VERIFIES by reading back — HA reports a shell_command that exited
+  // Read-modify-write one entry of the shared index. `make` maps the entry as it
+  // is on disk NOW (undefined = not shared) to its replacement — so a stamp or
+  // name another user just wrote is never reverted from our cached copy — and
+  // aborts by returning null. `make === null` removes the entry.
+  // Then VERIFIES by reading back — HA reports a shell_command that exited
   // non-zero as a success, so the read-back is the only honest confirmation.
-  private async _writeSharedIndexEntry(entry: SharedIndexEntry | string, verify = true): Promise<boolean> {
+  private async _writeSharedIndexEntry(
+    id: string, make: ((prev?: SharedIndexEntry) => SharedIndexEntry | null) | null, verify = true,
+  ): Promise<boolean> {
     return this._sharedJob(async () => {
       const cur = await this._fetchSharedIndex();
       if (!cur) { this._setSharedStatus('error', 'Could not read the shared index.'); return false; }
-      const next = typeof entry === 'string' ? removeFromSharedIndex(cur, entry) : upsertSharedIndex(cur, entry);
+      const want = make ? make(cur.configs.find(c => c.id === id)) : null;
+      if (make && !want) { this._sharedIndex = cur; this._sharedIndexRev++; return false; }
+      const next = want ? upsertSharedIndex(cur, want) : removeFromSharedIndex(cur, id);
       if (!await this._sharedWriteFile(SHARED_INDEX_NAME, JSON.stringify(next))) return false;
+      this._sharedIndexRev++;
       if (verify) {
         const back = await this._fetchSharedIndex();
-        const want = typeof entry === 'string' ? undefined : entry;
-        const got = back?.configs.find(c => c.id === (typeof entry === 'string' ? entry : entry.id));
+        const got = back?.configs.find(c => c.id === id);
         const okBack = !!back && (want ? !!got && got.updatedAt === want.updatedAt && got.name === want.name : !got);
         if (!okBack) {
           this._setSharedStatus('error', 'Home Assistant accepted the write but the file did not change — '
@@ -3181,23 +3295,41 @@ export class Planner extends EventTarget {
   }
 
   // Publish `store` as shared config `id` (body, then index). Returns the new
-  // updatedAt stamp, or 0 on failure.
-  private async _publishShared(id: string, name: string, store: Store, sharedBy?: string): Promise<number> {
+  // updatedAt stamp, or 0 on failure. `entry` builds the index row from the one
+  // on disk (null = give up: no longer shared).
+  private async _publishShared(id: string, name: string, store: Store,
+    entry: (at: number, prev?: SharedIndexEntry) => SharedIndexEntry | null): Promise<number> {
     const env = await this._buildEnvelope(name, store);
     const okBody = await this._sharedJob(() => this._sharedWriteFile(id, JSON.stringify(env)));
     if (!okBody) return 0;
     const at = Date.now();
-    const ok = await this._writeSharedIndexEntry({ id, name, updatedAt: at, ...(sharedBy ? { sharedBy } : {}) });
+    const ok = await this._writeSharedIndexEntry(id, prev => entry(at, prev));
     return ok ? at : 0;
   }
 
   // _flushSave for a shared active config. The active-body localStorage cache
   // (written by save()) keeps the edit if this fails.
-  private async _flushShared(id: string): Promise<void> {
+  private _flushShared(id: string): Promise<void> {
+    this._sharedFlushes++;
+    const run = this._flushSharedNow(id)
+      .catch(err => console.warn('shared config save failed (kept local cache):', err))
+      .finally(() => { this._sharedFlushes--; });
+    this._sharedFlush = Promise.all([this._sharedFlush, run]);
+    return run;
+  }
+  private async _flushSharedNow(id: string): Promise<void> {
+    if (this._activeSharedAt === Planner.SHARED_UNREAD) {
+      this._setSharedStatus('error', 'Not saved: the shared file could not be read when this plan was opened, '
+        + 'so saving could overwrite newer work. It reloads once the file is readable.');
+      return;
+    }
     const e = this._sharedIndex?.configs.find(c => c.id === id);
-    const at = await this._publishShared(id, e?.name ?? id, this.store, e?.sharedBy);
+    const at = await this._publishShared(id, e?.name ?? id, this.store,
+      (t, prev) => prev ? { ...prev, updatedAt: t } : null);
     if (at && this.activeConfigId === id) { this._activeSharedAt = at; this._lastSavedAt = at; }
     if (at) this.emitConfig();
+    // Unshared (by anyone) while we were publishing: keep the edit privately.
+    else if (this.activeConfigId === id && !this.isSharedConfig(id)) await this._flushSave();
   }
 
   // Publish one of THIS user's configs to every HA user. The user_data copy is
@@ -3214,7 +3346,9 @@ export class Planner extends EventTarget {
     // Default. Such an id (or one that isn't a valid file name) is re-keyed to
     // a fresh unique id in this user's registry first.
     if (id === 'default' || !sharedConfigIdOk(id)) {
-      id = await this._rekeyLocalConfig(id);
+      const newId = await this._rekeyLocalConfig(id);
+      if (!newId) return { ok: false, error: 'Could not read or copy that configuration.' };
+      id = newId;
     }
     let store: Store | null;
     if (id === this.activeConfigId) {
@@ -3225,16 +3359,24 @@ export class Planner extends EventTarget {
       if (!store || !Array.isArray(store.floors) || !store.floors.length) store = null;
     }
     if (!store) return { ok: false, error: 'Could not read that configuration.' };
-    const at = await this._publishShared(id, meta.name, store, this._userNameOrUndef());
+    const editsBefore = this._lastLocalEditAt;
+    const sharedBy = this._userNameOrUndef();
+    const at = await this._publishShared(id, meta.name, store,
+      t => ({ id, name: meta.name, updatedAt: t, ...(sharedBy ? { sharedBy } : {}) }));
     if (!at) return { ok: false, error: this.sharedLastError ?? 'Shared write failed.' };
-    if (id === this.activeConfigId) { this._activeSharedAt = at; this._lastSavedAt = at; }
+    if (id === this.activeConfigId) {
+      this._activeSharedAt = at; this._lastSavedAt = at;
+      // An edit made during the publish went to the private copy only.
+      if (this._lastLocalEditAt !== editsBefore && !this._haSaveTimer) void this._flushSave();
+    }
     this.emitConfig();
     return { ok: true, id };
   }
 
   // Move one of this user's configs to a new id (body + index entry + active
-  // id); the old body is tombstoned. Returns the new id.
-  private async _rekeyLocalConfig(oldId: string): Promise<string> {
+  // id); the old body is tombstoned. Returns the new id, or null (nothing
+  // changed) when the body couldn't be read or copied.
+  private async _rekeyLocalConfig(oldId: string): Promise<string | null> {
     const ci = this.configIndex!;
     const meta = ci.configs.find(c => c.id === oldId)!;
     if (oldId === this.activeConfigId && this._haSaveTimer) {
@@ -3242,7 +3384,7 @@ export class Planner extends EventTarget {
     }
     const newId = this._newConfigId(meta.name);
     const body = oldId === this.activeConfigId ? this.store : await this.hass!.getUserData<Store>(cfgBodyKey(oldId));
-    if (body) await this._writeBody(newId, JSON.parse(JSON.stringify(body)) as Store);
+    if (!body || !await this._writeBody(newId, JSON.parse(JSON.stringify(body)) as Store)) return null;
     meta.id = newId;
     if (ci.activeId === oldId) ci.activeId = newId;
     if (this.activeConfigId === oldId) this.activeConfigId = newId;
@@ -3262,21 +3404,29 @@ export class Planner extends EventTarget {
     if (!this.canUnshare(id)) return { ok: false, error: 'Only an administrator or the user who shared it can unshare it.' };
     const e = this._sharedIndex!.configs.find(c => c.id === id)!;
     let store: Store | null = null;
-    if (id === this.activeConfigId) {
+    // A publish finishing AFTER the removal below would re-add the entry.
+    await this._sharedFlush;
+    const unread = id === this.activeConfigId && this._activeSharedAt === Planner.SHARED_UNREAD;
+    if (id === this.activeConfigId && !unread) {
       if (this._haSaveTimer) { clearTimeout(this._haSaveTimer); this._haSaveTimer = null; await this._flushSave(); }
       store = this.store;
     } else {
       store = (await this._fetchSharedBody(id))?.store ?? null;
     }
     if (!store) return { ok: false, error: 'Could not read the shared configuration file.' };
-    await this._writeBody(id, JSON.parse(JSON.stringify(store)) as Store);
+    if (!await this._writeBody(id, JSON.parse(JSON.stringify(store)) as Store)) {
+      return { ok: false, error: 'Could not save a private copy — still shared.' };
+    }
     const meta = this.configIndex.configs.find(c => c.id === id);
     if (meta) { meta.name = e.name; meta.updatedAt = Date.now(); }
     else this.configIndex.configs.push({ id, name: e.name, updatedAt: Date.now() });
     saveConfigsCache(this.configIndex);
     await this.hass?.setUserData(Planner.INDEX_KEY, this.configIndex);
-    const ok = await this._writeSharedIndexEntry(id);
-    if (id === this.activeConfigId) this._activeSharedAt = 0;
+    const ok = await this._writeSharedIndexEntry(id, null);
+    if (ok && id === this.activeConfigId) {
+      this._activeSharedAt = Planner.SHARED_UNREAD;
+      if (unread) this._applyLoadedStore(store);   // the screen was showing an outdated copy
+    }
     this.emitConfig();
     return ok ? { ok: true } : { ok: false, error: this.sharedLastError ?? 'Could not update the shared index.' };
   }
@@ -4193,8 +4343,8 @@ export class Planner extends EventTarget {
       if (!this.objWritePending[s.id][i]) {
         if (x !== null) obj.x = x;
         if (y !== null) obj.y = y;
+        if (rv !== null) obj.radius = rv;
       }
-      if (rv !== null) obj.radius = rv;
       if (en) obj.enabled = en.state === 'on';
       obj.occupied = oc?.state === 'on';
     }
@@ -4226,6 +4376,10 @@ export class Planner extends EventTarget {
       this.writeCoord(this.zoneEntityId(s, prefix, zi, vi, 'x'), v.x);
       this.writeCoord(this.zoneEntityId(s, prefix, zi, vi, 'y'), v.y);
     }
+    // A cleared zone never re-reaches the sync's >=3-vertex cache write, so the
+    // deleted polygon would come back from the cache on the next load.
+    const cache = prefix === 'iz' ? s.zoneCache?.inclusion : s.zoneCache?.filter;
+    if (arr[zi].vertices.length < 3 && cache?.[zi]?.length) { cache[zi] = []; this.save(); }
     this.emitConfig();
   }
 
@@ -4250,6 +4404,9 @@ export class Planner extends EventTarget {
     const f = this.floor();
     const s = f.sensors.find(x => x.id === sensorId);
     if (!s) return;
+    // The cached polygons are the OLD device's; ensureLiveState would restore them,
+    // and a new device with fewer zones never overwrites them.
+    if (s.deviceSlug !== deviceSlug) delete s.zoneCache;
     s.deviceSlug = deviceSlug;
     this._storeRev++;   // new device slug → new number./switch. prefix rule
     // Wipe stale per-sensor live state from the previous binding so old
@@ -4768,7 +4925,7 @@ export class Planner extends EventTarget {
     if (this._disposed) return;   // torn down — never restart timers / polls
     this._stopAlertCenter();
     if (!this.hass || !alertCenterEnabled(this.store.alerts)) {
-      this.notifications = []; this.repairIssues = [];
+      this.notifications = []; this.repairIssues = []; this._repairsKey = '';
       return;
     }
     this._startAlertCenter();
@@ -4832,6 +4989,7 @@ export class Planner extends EventTarget {
   private async _pollRepairs(): Promise<void> {
     if (!this.hass || typeof this.hass.listRepairsIssues !== 'function'
         || this.store.alerts?.showRepairs === false) {
+      this._repairsKey = '';   // re-enabling must re-apply an unchanged list
       if (this.repairIssues.length) { this.repairIssues = []; this.emitConfig(); }
       return;
     }
@@ -4869,6 +5027,7 @@ export class Planner extends EventTarget {
       void this.hass.ignoreRepairsIssue(a.domain, a.issueId, true);
       this.repairIssues = this.repairIssues.map(i =>
         (i.domain === a.domain && i.issue_id === a.issueId) ? { ...i, ignored: true } : i);
+      this._repairsKey = '';   // a refused ignore leaves HA's list as it was — let the poll restore it
       this.emitConfig();
     }
   }
@@ -6098,9 +6257,14 @@ export class Planner extends EventTarget {
   // Fire-and-forget; never throws into the caller.
   async scanBatteryRegistry(): Promise<void> {
     if (!this.hass) return;
+    const api = this.hass;
     let ents: Awaited<ReturnType<HaApi['getEntityRegistry']>>;
+    let devs: HaDevice[];
     try {
-      ents = await this.hass.getEntityRegistry();
+      [ents, devs] = await Promise.all([
+        api.getEntityRegistry(),
+        (async () => api.getDevices())().catch(() => [] as HaDevice[]),   // only adds parent links
+      ]);
     } catch (err) {
       console.warn('battery registry scan failed:', err);
       return;
@@ -6124,6 +6288,7 @@ export class Planner extends EventTarget {
       const nm = e.name || e.original_name;
       if (nm) regName[e.entity_id] = nm;
     }
+    this._setDeviceParents(devs);
     this._entityToDevice = e2d;
     this._deviceSensors = devSensors;
     this._entityDeviceClass = devClass;
@@ -6132,6 +6297,28 @@ export class Planner extends EventTarget {
     this._batteryResolve = {};        // invalidate cached resolutions
     this._batteryRegLoaded = true;
     this.emitConfig();                // sidebar battery text + 2D badges re-render
+  }
+
+  private _setDeviceParents(devs: HaDevice[]): void {
+    if (!devs.length) return;   // failed fetch — keep what we had
+    const m: Record<string, string> = {};
+    const kids: Record<string, string[]> = {};
+    for (const d of devs) {
+      if (!d.parent_device_id || d.parent_device_id === d.id) continue;
+      m[d.id] = d.parent_device_id;
+      (kids[d.parent_device_id] ??= []).push(d.id);
+    }
+    this._deviceParent = m;
+    this._deviceKids = kids;
+  }
+  // The device, then its parent(s), nearest first. Cycle-safe.
+  private _deviceChain(deviceId: string): string[] {
+    const out = [deviceId];
+    for (let p = this._deviceParent[deviceId]; p && !out.includes(p); p = this._deviceParent[p]) out.push(p);
+    return out;
+  }
+  private _deviceChildren(deviceId: string): string[] {
+    return this._deviceKids[deviceId] ?? [];
   }
 
   // ── HA floor / area registries ────────────────────────────────────────────
@@ -6176,6 +6363,7 @@ export class Planner extends EventTarget {
       this._areaNameById = areaName;
       this._entityAreaDirect = entArea;
       this._deviceArea = devArea;
+      this._setDeviceParents(devs);
       this._areaRegLoaded = true;
       this._areaRegPromise = null;
       this.emitConfig();
@@ -6208,14 +6396,16 @@ export class Planner extends EventTarget {
   get haAreaRegistryLoaded(): boolean { return this._areaRegLoaded; }
 
   // The HA area an entity belongs to: its own registry area_id if set,
-  // otherwise its device's. null when neither (or the registry isn't loaded).
+  // otherwise its device's (or that device's parent's). null when neither (or the registry isn't loaded).
   entityAreaId(entityId: string | null | undefined): string | null {
     if (!entityId) return null;
     if (!this._areaRegLoaded) { void this.ensureHaAreaRegistry(); return null; }
     const direct = this._entityAreaDirect[entityId];
     if (direct) return direct;
     const dev = this._entityToDevice[entityId];
-    return (dev && this._deviceArea[dev]) || null;
+    if (!dev) return null;
+    for (const d of this._deviceChain(dev)) if (this._deviceArea[d]) return this._deviceArea[d];
+    return null;
   }
 
   // Display name of an area id (null when unknown / not loaded).
@@ -6245,8 +6435,9 @@ export class Planner extends EventTarget {
       // "candidates exist but none identified yet" case unresolved so a sibling
       // whose state loads later still gets picked up.
       const dev = this._entityToDevice[entityId];
-      const cands = dev ? (this._deviceSensors[dev] ?? []) : [];
-      if (battId !== null || cands.length === 0) this._batteryResolve[entityId] = battId;
+      const hasCands = !!dev && [...this._deviceChain(dev), ...this._deviceChildren(dev)]
+        .some(d => this._deviceSensors[d]?.length);
+      if (battId !== null || !hasCands) this._batteryResolve[entityId] = battId;
     }
     if (!battId) return null;
     const st = this.hass.states[battId];
@@ -6265,16 +6456,23 @@ export class Planner extends EventTarget {
     return isFinite(v) ? v : null;
   }
 
+  private _batterySensorsOf(deviceId: string): string[] {
+    return (this._deviceSensors[deviceId] ?? []).filter(sib =>
+      this._entityDeviceClass[sib] === 'battery'
+      || String(this.hass?.states[sib]?.attributes?.device_class ?? '') === 'battery');
+  }
+
+  // Own device first, then its parent(s), then its children — but children only
+  // when they hold exactly ONE battery between them: a hub must not wear the
+  // charge of an arbitrary one of its several battery-powered children.
   private _resolveDeviceBattery(deviceId: string): string | null {
-    for (const sib of this._deviceSensors[deviceId] ?? []) {
-      const regClass = this._entityDeviceClass[sib];
-      const stClass = String(this.hass?.states[sib]?.attributes?.device_class ?? '');
-      if (regClass === 'battery' || stClass === 'battery') {
-        const v = parseFloat(this.hass?.states[sib]?.state ?? '');
-        if (isFinite(v)) return sib;
-      }
+    const live = (sib: string): boolean => isFinite(parseFloat(this.hass?.states[sib]?.state ?? ''));
+    for (const d of this._deviceChain(deviceId)) {
+      const hit = this._batterySensorsOf(d).find(live);
+      if (hit) return hit;
     }
-    return null;
+    const kids = this._deviceChildren(deviceId).flatMap(d => this._batterySensorsOf(d));
+    return kids.length === 1 && live(kids[0]) ? kids[0] : null;
   }
 
   private _resolveBatterySibling(entityId: string): string | null {
@@ -6309,6 +6507,7 @@ export class Planner extends EventTarget {
       }
       devMacs[d.id] = macs;
     }
+    this._setDeviceParents(devs);
 
     // Placed BLE proxies (across all floors) → their bound device MACs, so a
     // scanner MAC parsed from a unique_id can resolve to a proxy fixture.
@@ -6317,7 +6516,11 @@ export class Planner extends EventTarget {
       if (fl.disabled) continue;   // a disabled test floor's proxies must not claim scanner MACs
       for (const bp of fl.bleProxies ?? []) {
         if (!bp.haDeviceId) continue;
-        for (const m of devMacs[bp.haDeviceId] ?? []) proxyByMac[m] = bp.id;
+        const [own, ...parents] = this._deviceChain(bp.haDeviceId);
+        for (const m of devMacs[own] ?? []) proxyByMac[m] = bp.id;
+        // A child device has no connections of its own — use its parent's, but
+        // never over a proxy that owns the MAC directly (a later one overwrites).
+        for (const d of parents) for (const m of devMacs[d] ?? []) proxyByMac[m] ??= bp.id;
       }
     }
 
@@ -6333,14 +6536,22 @@ export class Planner extends EventTarget {
     interface Acc { deviceId: string | null; mac: string;
                     links: Record<string, BermudaScannerLink>; }
     const byDevice: Record<string, Acc> = {};
-    const keyFor = (e: { device_id: string | null; unique_id?: string | null }) =>
-      e.device_id ?? `uid:${e.unique_id ?? ''}`;
+    // Entities HA moved onto a CHILD device still group under the parent when
+    // that is the tracked device: it has range entities too, or a person is
+    // bound to it. (Not any parent — a hub over many trackers must not merge them.)
+    const tracked = new Set<string>();
+    for (const pe of this.store.people ?? []) if (pe.bermudaDeviceId) tracked.add(pe.bermudaDeviceId);
+    const boundIds = new Set(tracked);
+    for (const e of ents) if (e.platform === 'bermuda' && e.device_id && rangeRe.test(e.unique_id ?? '')) tracked.add(e.device_id);
+    const ownerOf = (id: string): string => boundIds.has(id) ? id
+      : this._deviceChain(id).slice(1).find(d => tracked.has(d)) ?? id;
 
     for (const e of ents) {
       if (e.platform !== 'bermuda') continue;
       const uid = e.unique_id ?? '';
-      const k = keyFor(e);
-      if (!byDevice[k]) byDevice[k] = { deviceId: e.device_id, mac: '', links: {} };
+      const devId = e.device_id ? ownerOf(e.device_id) : null;
+      const k = devId ?? `uid:${uid}`;
+      if (!byDevice[k]) byDevice[k] = { deviceId: devId, mac: '', links: {} };
       const acc = byDevice[k];
       const m = rangeRe.exec(uid);
       if (m) {
@@ -7585,6 +7796,7 @@ export class Planner extends EventTarget {
   private async _reconfigureNeighborhood(): Promise<void> {
     if (this._disposed) return;   // torn down — never restart timers / polls
     const runId = ++this._nbhdRunId;
+    this._nbhdGeoKey = this._geoFitKey();
     const cfg = this.store.neighborhood;
     if (!cfg?.enabled || this.isOffline) { this.neighborhoodData = null; this.emitConfig(); return; }
     const fit = this.geoFit();
@@ -7609,7 +7821,10 @@ export class Planner extends EventTarget {
     // a failed TileJSON leaves data null.
     let template: string | null;
     try { template = await this._resolveTileTemplate(source, cfg.tileUrlTemplate); }
-    catch { this.neighborhoodData = null; this.emitConfig(); return; }
+    catch {
+      if (runId === this._nbhdRunId) { this.neighborhoodData = null; this.emitConfig(); }
+      return;
+    }
     if (runId !== this._nbhdRunId) return;   // a newer reconfigure superseded us
     if (!template) { this.neighborhoodData = null; this.emitConfig(); return; }
 
@@ -7814,6 +8029,10 @@ export class Planner extends EventTarget {
     if (this._disposed) return;   // torn down — never restart timers / polls
     if (this._flightsTimer) { clearInterval(this._flightsTimer); this._flightsTimer = null; }
     if (this._issTimer) { clearInterval(this._issTimer); this._issTimer = null; }
+    // A fetch still in flight belongs to the previous config: drop its answer and
+    // don't let it swallow the new source's first poll.
+    this._flightsRun++;
+    this._flightsFetching = false;
 
     const cfg = this.store.flights;
     if (!cfg?.enabled) {
@@ -7909,6 +8128,7 @@ export class Planner extends EventTarget {
     }
     if (this._flightsFetching) return;
     this._flightsFetching = true;
+    const run = this._flightsRun;
     try {
       const radiusNm = this._flightsRadiusNm();
       // `local` may go EITHER way, and the presence of a rest_command name is
@@ -7935,6 +8155,7 @@ export class Planner extends EventTarget {
         : source === 'local'
           ? (cfg.localUrl ? await fetchLocalAircraft(cfg.localUrl) : null)
           : await fetchAirplanesLive(origin.lat, origin.lon, radiusNm);
+      if (run !== this._flightsRun || this._disposed) return;
       if (json) {
         this._applyFlights(normalizeFlightPayload(source, json), origin);
       } else if (!this.flightsNow && this.flightsStatus !== 'error') {
@@ -7943,9 +8164,10 @@ export class Planner extends EventTarget {
         this.emitConfig();
       }
     } finally {
-      this._flightsFetching = false;
+      if (run === this._flightsRun) this._flightsFetching = false;
     }
   }
+  private _flightsRun = 0;
 
   // Recompute from the bound HA entity's attributes ('entity' source — an HA
   // rest/template sensor that did the fetching SERVER-side, so no CORS applies).
@@ -8206,6 +8428,7 @@ export class Planner extends EventTarget {
     if (!cfg?.enabled || cfg.iss === false) return;
     const iss = await fetchIssNow();
     if (!iss) return;                                   // keep the last fix
+    if (this._disposed || !this.store.flights?.enabled || this.store.flights.iss === false) return;   // switched off meanwhile
     if (this.issNow && this.issNow.tsMs === iss.tsMs) return;
     const hadIss = this.issNow !== null;
     this.issNow = iss;
@@ -8279,6 +8502,18 @@ export class Planner extends EventTarget {
   private _nbhdPropertyKey(): string {
     const r = this.neighborhoodPropertyRect();
     return r ? `${r.x1}x${r.y1}` : '';
+  }
+  private _nbhdGeoKey = '';
+  private _geoFitKey(): string {
+    const t = this.geoFit()?.transform;
+    return t && t.quality !== 'none' ? `${t.originLat}|${t.originLon}|${t.thetaRad}|${t.tx}|${t.ty}` : '';
+  }
+  // Called from save(): the overlay is placed by the landmark fit, and flights
+  // idle at 'no-origin' without one — so calibrating / moving a landmark (or
+  // turning the plan) must re-run them; nothing else does before a reload.
+  private _reapplyGeoConsumers(): void {
+    if (this.store.neighborhood?.enabled && this._geoFitKey() !== this._nbhdGeoKey) void this._reconfigureNeighborhood();
+    if (this.store.flights?.enabled && this.flightsStatus === 'no-origin' && this.flightsOrigin()) void this._reconfigureFlights();
   }
   // Called from save(): a floor resize moves the clear zone — re-extract (pure,
   // warm cache, no refetch) only when the footprint actually changed.
@@ -8618,21 +8853,33 @@ export class Planner extends EventTarget {
   private async _pollOpenMeteo(): Promise<void> {
     const w = this.store.weather;
     if (!w || w.source !== 'openmeteo') return;
+    // Every await below can outlive this source (switched to demo / an entity,
+    // another config loaded): a late answer must not replace the new weather.
+    const loc = (): string => `${w.zip}|${w.lat}|${w.lon}`;
+    let at = loc();
+    const current = (): boolean => !this._disposed && this.store.weather === w
+      && w.source === 'openmeteo' && loc() === at;
+    // …and the poll it blocked (only one runs at a time) still has to happen.
+    const repoll = (): void => {
+      if (!this._disposed && this.store.weather?.source === 'openmeteo') void this._pollOpenMeteo();
+    };
     let lat = w.lat, lon = w.lon;
     // Geocode the zip once, then cache lat/lon/label via save() (no-op in kiosk).
     if ((lat == null || lon == null) && w.zip && !this._weatherGeocoding) {
       this._weatherGeocoding = true;
       try {
         const g = await geocodeZip(w.zip);
-        if (g && this.store.weather && this.store.weather.source === 'openmeteo') {
-          this.store.weather.lat = lat = g.lat;
-          this.store.weather.lon = lon = g.lon;
-          this.store.weather.placeLabel = g.label;
+        if (g && current()) {
+          w.lat = lat = g.lat;
+          w.lon = lon = g.lon;
+          w.placeLabel = g.label;
+          at = loc();
           this.save();
           this.emitConfig();
         }
       } catch { /* geocode failure — try zone.home below */ }
       finally { this._weatherGeocoding = false; }
+      if (!current()) { repoll(); return; }
     }
     // Fall back to HA's zone.home coordinates when no zip / geocode result.
     if (lat == null || lon == null) {
@@ -8646,6 +8893,7 @@ export class Planner extends EventTarget {
     this._weatherFetching = true;
     try {
       const now = await fetchOpenMeteo(lat, lon);
+      if (!current()) return;
       if (now) {
         now.label = w.placeLabel ?? now.label;
         this.weatherNow = now;
@@ -8659,6 +8907,7 @@ export class Planner extends EventTarget {
       // DC-C: pull the wide forecast (hourly + daily strips) on the same poll.
       // Null-on-failure leaves the last arrays in place (never clobbered to null).
       const fc = await fetchOpenMeteoForecast(lat, lon);
+      if (!current()) return;
       if (fc) {
         this.forecastHourly = fc.hourly.length ? fc.hourly : null;
         this.forecastDaily = fc.daily.length ? fc.daily : null;
@@ -8666,6 +8915,7 @@ export class Planner extends EventTarget {
       }
     } finally {
       this._weatherFetching = false;
+      if (!current()) repoll();
     }
     // Fire any rain/severe onset from the freshly-polled condition (house-wide
     // event bubbles). Idempotent — no-op when the condition didn't transition.
@@ -9368,8 +9618,7 @@ export class Planner extends EventTarget {
     } else {
       const id = newId('f');
       this.store.floors.push(repairFloor({ id, name, w, d }));
-      this.store.currentFloorId = id;
-      this.store.activeSensorId = null;
+      this.switchFloor(id);   // clears the old floor's latches / selections
     }
     this.save();
     this.emitConfig();
@@ -9430,8 +9679,9 @@ export class Planner extends EventTarget {
   deleteFloor(id: string): boolean {
     if (this.store.floors.length <= 1) return false;
     this.store.floors = this.store.floors.filter(f => f.id !== id);
-    this.store.currentFloorId = this.store.floors[0].id;
-    this.store.activeSensorId = null;
+    // Only when the deleted floor was on screen — and then as a real switch, or a
+    // half-drawn wall / selection of the old floor lands on the new one.
+    if (this.store.currentFloorId === id) this.switchFloor(this.store.floors[0].id);
     this.save();
     this.emitConfig();
     return true;
@@ -10107,7 +10357,13 @@ export class Planner extends EventTarget {
       else { const vx = rs.x - px, vy = rs.y - py; if (Math.hypot(vx, vy) > 1) rs.heading = Math.atan2(vy, vx); }
       return;
     }
-    if (act === 'docked' || act === 'returning') {
+    // Returning with a wall in between: keep roaming until the dock is in sight
+    // (tested to just short of it — a dock may sit in the wall band). Aiming at it
+    // regardless would hold against that wall for good.
+    const dd = Math.hypot(r.x - rs.x, r.y - rs.y);
+    const k = dd > 0 ? Math.max(0, dd - 140) / dd : 0;
+    if (act === 'docked' || (act === 'returning'
+        && !this._segCrossesWall(f, rs.x, rs.y, rs.x + (r.x - rs.x) * k, rs.y + (r.y - rs.y) * k))) {
       rs.goalX = r.x; rs.goalY = r.y;   // head to / hold the dock
     } else {
       rs.goalTimer -= dt;
@@ -10468,16 +10724,17 @@ export class Planner extends EventTarget {
     }
     anchors.push(`binary_sensor.${s.deviceSlug}_presence`,
                  `sensor.${s.deviceSlug}_target_1_x`);
-    let deviceId: string | null = null;
+    // HA may split one radar across a parent and child devices, so take every
+    // anchor's device plus its parent(s) and children (siblings only if anchored
+    // — another child of the same node can be a different radar).
+    const devIds = new Set<string>();
     for (const a of anchors) {
-      if (!a) continue;
-      const dev = this._entityToDevice[a];
-      if (dev) { deviceId = dev; break; }
+      const dev = a ? this._entityToDevice[a] : undefined;
+      if (dev) for (const d of [...this._deviceChain(dev), ...this._deviceChildren(dev)]) devIds.add(d);
     }
-    if (deviceId) {
-      const ids = this._deviceEntities[deviceId];
-      if (ids && ids.length) return ids.slice().sort();
-    }
+    const ids = new Set<string>();
+    for (const d of devIds) for (const id of this._deviceEntities[d] ?? []) ids.add(id);
+    if (ids.size) return [...ids].sort();
     // Registry-less fallback.
     const pfx = `_${s.deviceSlug}_`;
     return Object.keys(states)

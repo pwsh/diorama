@@ -7,11 +7,11 @@ execution.
 
 ## Dependencies
 
-| Package | At audit | Now (2026-09-26) | Decision |
+| Package | At audit | Now (2026-12-29) | Decision |
 |---|---|---|---|
-| vite | 8.0.16 | 8.3.1 | **DONE** — 8.1.5 (v0.41.0), 8.2.1 (2026-08-19), 8.3.1 (2026-09-26); CI now enforces the three build invariants after every bump |
-| three + @types/three | 0.184 | 0.186.1 / 0.186.0 | **DONE** — 0.185.1 (v0.41.0), 0.186.1 (2026-09-26, no source changes; terrain / flights-render / camera gates re-run green). Still a full renderer-page gate run per minor |
-| typescript | 5.9.3 | 7.0.2 | ~~HOLD 7.x — EVALUATE 6.x~~ **DONE in two steps**: 6.0.3 bridge (v0.42.0, one code fix), then 7.0.2 (2026-07-29, zero changes, typecheck ~6× faster) — the staged path worked exactly as designed |
+| vite | 8.0.16 | 8.4.6 | **DONE** — 8.1.5 (v0.41.0), 8.2.1 (2026-08-19), 8.3.1 (2026-09-26), 8.4.6 (2026-12-29, critical dev-server advisory GHSA-p4f5-76q4-ffq7); CI now enforces the three build invariants after every bump |
+| three + @types/three | 0.184 | 0.188.0 / 0.188.0 | **DONE** — 0.185.1 (v0.41.0), 0.186.1 (2026-09-26), 0.188.0 (2026-12-29, no source changes; all 206 test-page runs compared before/after). Still a full renderer-page gate run per minor |
+| typescript | 5.9.3 | 7.1.2 | ~~HOLD 7.x — EVALUATE 6.x~~ **DONE in two steps**: 6.0.3 bridge (v0.42.0, one code fix), then 7.0.2 (2026-07-29, zero changes, typecheck ~6× faster) — the staged path worked exactly as designed |
 | lit / esbuild / gifenc | current | lit 3.3.3 / esbuild 0.28.2 / gifenc unchanged | No action beyond the esbuild patch |
 | CI actions | checkout@v4, setup-node@v4/Node 22, gh-release@v2 | checkout@v5, setup-node@v5 (job still Node 22), action-gh-release@v3 | **DONE 2026-09-26 — forced**: GitHub removed the node20 action runtime on 2026-09-23; all three are `using: node24`. Never pin back |
 

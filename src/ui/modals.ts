@@ -396,12 +396,14 @@ export class LightConfig extends LitElement {
     this.planner.addEventListener('config', this._tick);
     this.planner.addEventListener('live', this._tick);
     window.addEventListener('pointerup', this._pointerUp, true);
+    window.addEventListener('pointercancel', this._pointerUp, true);   // touch turned into a scroll
   }
   override disconnectedCallback(): void {
     super.disconnectedCallback();
     this.planner.removeEventListener('config', this._tick);
     this.planner.removeEventListener('live', this._tick);
     window.removeEventListener('pointerup', this._pointerUp, true);
+    window.removeEventListener('pointercancel', this._pointerUp, true);
   }
   private _tick = () => { if (this.open && !this._interacting) this.requestUpdate(); };
   private _pointerUp = () => { if (this._interacting) { this._interacting = false; this.requestUpdate(); } };
@@ -588,12 +590,14 @@ export class MediaConfig extends LitElement {
     this.planner.addEventListener('config', this._tick);
     this.planner.addEventListener('live', this._tick);
     window.addEventListener('pointerup', this._pointerUp, true);
+    window.addEventListener('pointercancel', this._pointerUp, true);   // touch turned into a scroll
   }
   override disconnectedCallback(): void {
     super.disconnectedCallback();
     this.planner.removeEventListener('config', this._tick);
     this.planner.removeEventListener('live', this._tick);
     window.removeEventListener('pointerup', this._pointerUp, true);
+    window.removeEventListener('pointercancel', this._pointerUp, true);
   }
   private _tick = () => { if (this.open && !this._interacting) this.requestUpdate(); };
   private _pointerUp = () => { if (this._interacting) { this._interacting = false; this.requestUpdate(); } };
@@ -1326,12 +1330,13 @@ export class SettingsDrawer extends LitElement {
   // disconnect — reconciled in updated() so every path that flips `open`
   // (✕, backdrop, Escape, external callers) is covered. The keybind-capture
   // button's own keydown handler stopPropagation()s, so an Escape that cancels
-  // a rebind never reaches this window listener; the `_rebind` check is
-  // belt-and-braces. Escape inside a text field still closes the drawer —
+  // a rebind never reaches this window listener. Escape inside a text field still closes the drawer —
   // that's the normal expectation for a dismissible sheet.
   private _keyListening = false;
   private _onWinKey = (e: KeyboardEvent) => {
-    if (e.key !== 'Escape' || !this.open || this._rebind) return;
+    if (e.key !== 'Escape' || !this.open) return;
+    // A capture that reaches us has lost its button's focus: cancel it instead.
+    if (this._rebind) { this._rebind = null; this._rebindMsg = ''; return; }
     this.open = false;
   };
   override updated(): void {
@@ -1342,12 +1347,18 @@ export class SettingsDrawer extends LitElement {
       window.removeEventListener('keydown', this._onWinKey);
       this._keyListening = false;
     }
+    // The picked option sticks when a switch is refused or lands elsewhere
+    // (Lit's ?selected can't override a user's pick) — always show the ACTIVE one.
+    const sel = this.querySelector<HTMLSelectElement>('select[data-config-select]');
+    const id = this.planner.activeConfigId;
+    if (sel && id && sel.value !== id && [...sel.options].some(o => o.value === id)) sel.value = id;
   }
 
   show(tab?: SettingsTab): void {
     this._url = localStorage.getItem('diorama:url') || '';
     this._token = '';
     if (tab) this._tab = tab;
+    this._rebind = null; this._rebindMsg = '';   // closed mid-capture last time
     this.open = true;
   }
 
@@ -1592,7 +1603,7 @@ export class SettingsDrawer extends LitElement {
             <label style="font-size:12px;color:var(--text)">Overlay shows</label>
             <select .value=${p.presenceRange}
                     @change=${(e: Event) => p.setPresenceRange((e.target as HTMLSelectElement).value as import('../types.js').PresenceRangeKey)}>
-              ${RANGES.map(([k, lbl]) => html`<option value=${k}>${lbl}</option>`)}
+              ${RANGES.map(([k, lbl]) => html`<option value=${k} ?selected=${p.presenceRange === k}>${lbl}</option>`)}
             </select>
           </div>
           <div style="font-size:10px;color:var(--text-dim);line-height:1.4">
@@ -1975,7 +1986,7 @@ export class SettingsDrawer extends LitElement {
               <input type="number" min="0.2" max="2" step="0.1"
                      .value=${String(cfg.verticalScale ?? 1)} data-model=${String(cfg.verticalScale ?? 1)}
                      @change=${(e: Event) => set(f => {
-                       const v = Number((e.target as HTMLInputElement).value);
+                       const v = parseFloat((e.target as HTMLInputElement).value);
                        // setFlights clamps 0.2..2 + normalizes 1 → undefined.
                        f.verticalScale = isFinite(v) ? v : 1;
                      })}
@@ -2086,7 +2097,7 @@ export class SettingsDrawer extends LitElement {
               <input type="number" min="0.5" max="4" step="0.1"
                      .value=${String(cfg.modelScale ?? 1)} data-model=${String(cfg.modelScale ?? 1)}
                      @change=${(e: Event) => set(f => {
-                       const v = Number((e.target as HTMLInputElement).value);
+                       const v = parseFloat((e.target as HTMLInputElement).value);
                        // setFlights clamps + normalizes 1 → undefined.
                        f.modelScale = isFinite(v) ? v : 1;
                      })}
@@ -2260,7 +2271,7 @@ export class SettingsDrawer extends LitElement {
                      label: string, title?: string) => html`
       <div class="row" style="align-items:center;margin:0" title=${title ?? ''}>
         <label style="font-size:11px;color:var(--text-dim);flex:1">${label}</label>
-        <select data-glow-field=${key} style="width:80px;font-size:11px"
+        <select .value=${r.criteria[key] == null ? '' : r.criteria[key] ? 'yes' : 'no'} data-glow-field=${key} style="width:80px;font-size:11px"
                 @change=${(e: Event) => edit(r.id, x => {
                   const v = (e.target as HTMLSelectElement).value;
                   x.criteria[key] = v === '' ? undefined : v === 'yes'; })}>
@@ -2341,7 +2352,7 @@ export class SettingsDrawer extends LitElement {
                   </div>
                   <div class="row" style="align-items:center;margin:0">
                     <label style="font-size:11px;color:var(--text-dim);flex:1">Pattern</label>
-                    <select data-glow-field="pattern" style="width:132px;font-size:11px"
+                    <select .value=${r.pattern} data-glow-field="pattern" style="width:132px;font-size:11px"
                             @change=${(e: Event) => edit(r.id, x => {
                               x.pattern = (e.target as HTMLSelectElement).value as FlightGlowPattern;
                               // A visible pattern needs a colour or the sanitizer
@@ -2721,7 +2732,7 @@ export class SettingsDrawer extends LitElement {
       </div>
       <div class="row" title="Renders an opaque ground plane at the surroundings grade so the sky can't show from beneath the property.">
         <label>Surroundings ground</label>
-        <select style="flex:1" data-ground-plane
+        <select .value=${sc.groundPlane && sc.groundPlane !== 'none' ? sc.groundPlane : ''} style="flex:1" data-ground-plane
                 @change=${(e: Event) => upd(() => {
                   const v = (e.target as HTMLSelectElement).value;
                   p.store.scene3d!.groundPlane = v ? v as GroundKind : undefined;
@@ -2799,7 +2810,7 @@ export class SettingsDrawer extends LitElement {
           <input type="range" min="10" max="120" step="1" style="flex:1"
                  .value=${String(sc.fovV ?? 50)}
                  @input=${(e: Event) => preview(() => { p.store.scene3d!.fovV = Number((e.target as HTMLInputElement).value); })}
-                 @change=${() => p.save()}>
+                 @change=${() => upd(() => {})}>
           <span style="width:34px;text-align:right;font-size:10px">${sc.fovV ?? 50}°</span>
         </div>
         ${check('Custom horizontal FOV', sc.fovH != null,
@@ -2810,7 +2821,7 @@ export class SettingsDrawer extends LitElement {
             <input type="range" min="10" max="150" step="1" style="flex:1"
                    .value=${String(sc.fovH ?? 70)}
                    @input=${(e: Event) => preview(() => { p.store.scene3d!.fovH = Number((e.target as HTMLInputElement).value); })}
-                 @change=${() => p.save()}>
+                 @change=${() => upd(() => {})}>
             <span style="width:34px;text-align:right;font-size:10px">${sc.fovH ?? 70}°</span>
           </div>
           <div style="font-size:10px;color:var(--text-dim);line-height:1.3;margin:2px 0 4px">
@@ -3014,7 +3025,7 @@ export class SettingsDrawer extends LitElement {
                  ?disabled=${c?.showNorthMarker !== true}
                  .value=${String(c?.markerScale ?? 1)} data-model=${String(c?.markerScale ?? 1)}
                  @change=${(e: Event) => {
-                   const v = Number((e.target as HTMLInputElement).value);
+                   const v = parseFloat((e.target as HTMLInputElement).value);
                    set(x => { x.markerScale = isFinite(v) ? Math.max(0.5, Math.min(4, v)) : 1; });
                  }}>
         </div>
@@ -3245,7 +3256,7 @@ export class SettingsDrawer extends LitElement {
       return html`
         <div class="row" style="margin-top:4px">
           <label title="Where this vehicle operates. 'Property' keeps the shipped behaviour — the train circles just outside the floor rect and the aircraft orbits the plan centre. A circle or rectangle instead pins it to any spot on the plan: a backyard loop, a track past the property line, or a message running far off in the distance.">Operating area</label>
-          <select style="flex:1;min-width:0"
+          <select .value=${kind} style="flex:1;min-width:0"
                   @change=${(ev: Event) => upd(() => {
                     const v = (ev.target as HTMLSelectElement).value;
                     if (!v) { e.region = undefined; return; }
@@ -3345,7 +3356,7 @@ export class SettingsDrawer extends LitElement {
       return html`
         <div class="row" style="margin-top:4px">
           <label title="Which drawn road the cars drive. Draw one with the Path tool (a centreline you can bend and widen); the cars drive that centreline and U-turn at each end. Roads are per-floor — one chosen on another floor shows nothing here.">Road</label>
-          <select style="flex:1;min-width:0"
+          <select .value=${e.roadAreaId ?? ''} style="flex:1;min-width:0"
                   @change=${(ev: Event) => upd(() => {
                     const v = (ev.target as HTMLSelectElement).value;
                     e.roadAreaId = v || undefined;
@@ -3360,7 +3371,7 @@ export class SettingsDrawer extends LitElement {
             No roads on this floor yet — draw one with the Path tool (Ground / Yard).</div>`}
         <div class="row" style="margin-top:2px">
           <label title="Which model drives. The vehicle packs are managed in Settings ▸ Vehicles; an unloaded or switched-off model falls back to the toy car.">Vehicle</label>
-          <select style="flex:1;min-width:0"
+          <select .value=${e.roadVehicle ?? ''} style="flex:1;min-width:0"
                   @change=${(ev: Event) => upd(() => {
                     const v = (ev.target as HTMLSelectElement).value;
                     e.roadVehicle = v || undefined;
@@ -3378,7 +3389,7 @@ export class SettingsDrawer extends LitElement {
           <input type="number" min="1" max="6" step="1" style="width:64px"
                  .value=${String(e.roadCars ?? 2)} data-model=${String(e.roadCars ?? 2)}
                  @change=${(ev: Event) => upd(() => {
-                   const v = Math.round(Number((ev.target as HTMLInputElement).value));
+                   const v = Math.round(parseFloat((ev.target as HTMLInputElement).value));
                    e.roadCars = isFinite(v) ? Math.min(6, Math.max(1, v)) : 2;
                  })}>
         </div>`;
@@ -3440,14 +3451,14 @@ export class SettingsDrawer extends LitElement {
               <input type="number" min="2" max="12" step="1" style="width:64px"
                      .value=${String(e.maxCars ?? 8)} data-model=${String(e.maxCars ?? 8)}
                      @change=${(ev: Event) => upd(() => {
-                       const v = Math.round(Number((ev.target as HTMLInputElement).value));
+                       const v = Math.round(parseFloat((ev.target as HTMLInputElement).value));
                        e.maxCars = isFinite(v) ? Math.min(12, Math.max(2, v)) : 8;
                      })}>
             </div>` : nothing}
           ${e.mode === 'banner' ? html`
             <div class="row" style="margin-top:2px">
               <label title="Which craft tows the banner. The airliner silhouettes are the same models the live flight tracker builds (civil paint, no beacons or lettering); the military, NASA and fiction craft are toy models built for the message. The news helicopter also flies its own profile — higher, tighter, the other way round, with the banner slung below.">Aircraft</label>
-              <select style="flex:1;min-width:0"
+              <select .value=${e.aircraft ?? ''} style="flex:1;min-width:0"
                       @change=${(ev: Event) => upd(() => {
                         const v = (ev.target as HTMLSelectElement).value;
                         e.aircraft = v || undefined;
@@ -3476,7 +3487,7 @@ export class SettingsDrawer extends LitElement {
           ${e.mode === 'grass' ? html`
             <div class="row" style="margin-top:2px">
               <label title="Constrain the writing to a ground area: the text is clipped to that area's real shape and painted through its own surface material (else auto-placed in the widest open yard margin). Ground areas are per-floor — a choice on another floor falls back to auto here.">Fit to area</label>
-              <select style="flex:1;min-width:0"
+              <select .value=${e.grassAreaId ?? ''} style="flex:1;min-width:0"
                       @change=${(ev: Event) => upd(() => {
                         const v = (ev.target as HTMLSelectElement).value;
                         e.grassAreaId = v || undefined;
@@ -3837,7 +3848,7 @@ export class SettingsDrawer extends LitElement {
 
     const sourceRadio = (val: WeatherConfig['source'], label: string) => html`
       <label class="row" style="padding:0;cursor:pointer;gap:6px">
-        <input type="radio" name="weather-src" .checked=${src === val}
+        <input type="radio" name="weather-src" .checked=${!!w && src === val}
                @change=${() => set(x => { x.source = val; })}>
         <span style="font-size:12px;flex:1">${label}</span>
       </label>`;
@@ -4081,7 +4092,7 @@ export class SettingsDrawer extends LitElement {
     return html`
       ${this._floorsBlock()}
       <h3 style="font-size:12px;margin:0 0 8px">Configurations</h3>
-      <select style="width:100%;margin-bottom:8px" @change=${this._onSelectConfig}
+      <select data-config-select style="width:100%;margin-bottom:8px" @change=${this._onSelectConfig}
               title="Switch the active configuration">
         ${configs.length
           ? configs.map(c => html`<option value=${c.id} ?selected=${c.id === activeId}
@@ -4238,7 +4249,8 @@ export class SettingsDrawer extends LitElement {
   }
 
   private _onSelectConfig = (e: Event) => {
-    void this.planner.switchConfig((e.target as HTMLSelectElement).value);
+    void this.planner.switchConfig((e.target as HTMLSelectElement).value)
+      .finally(() => this.requestUpdate());
   };
   private _saveConfig = () => { void this.planner.saveConfigNow(); };
   private _saveAsConfig = () => {

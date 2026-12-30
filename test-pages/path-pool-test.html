@@ -267,6 +267,65 @@
     assert('R12c no pool → center walkable', !cb2(5000, 3500), cb2(5000, 3500));
   }
 
+  // ══ RECESSES — nothing opaque may cover a pool / sunken lawn / stairwell ═
+  // yardFill (y 2), the surroundings plane (y −20), painted areas (y 4) and the
+  // slab (y 0) all sit ABOVE a pool's water (−100): each needs a hole there.
+  {
+    const at = (group, x, y) => {   // is there a horizontal sheet over plan point (x, y)?
+      let n = 0;
+      group.updateMatrixWorld(true);
+      group.traverse(o => {
+        if (!o.isMesh || o.geometry.type !== 'ShapeGeometry' && o.geometry.type !== 'PlaneGeometry') return;
+        const pos = o.geometry.attributes.position, idx = o.geometry.index;
+        const w = r._w(x, y, 0), px = w.x, py = -w.z;
+        for (let i = 0; i < idx.count; i += 3) {
+          const [a, b, c] = [0, 1, 2].map(k => ({ x: pos.getX(idx.getX(i + k)), y: pos.getY(idx.getX(i + k)) }));
+          const s = (p, q) => (q.x - p.x) * (py - p.y) - (q.y - p.y) * (px - p.x);
+          const d1 = s(a, b), d2 = s(b, c), d3 = s(c, a);
+          if ((d1 > 0 && d2 > 0 && d3 > 0) || (d1 < 0 && d2 < 0 && d3 < 0)) { n++; break; }
+        }
+      });
+      return n;
+    };
+    const pool = { id: 'pl1', kind: 'pool', points: poolPts };
+    const lawn = { id: 'g1', kind: 'grass', points: [{ x: 500, y: 500 }, { x: 11500, y: 500 }, { x: 11500, y: 7500 }, { x: 500, y: 7500 }] };
+    const house = [{ id: 'w', kind: 'full', points: [{ x: 9000, y: 1000 }, { x: 11000, y: 1000 }, { x: 11000, y: 3000 }, { x: 9000, y: 3000 }, { x: 9000, y: 1000 }] }];
+    r.updateFloor(mkFloor({ walls: house, pools: [pool] }), scene3d);
+    const ground = dug => r.updateGroundAreas([lawn], 'grass', 12000, 8000, house, false, 0, 'grass', dug);
+    ground();
+    assert('R20 control: with no recess info the pool is buried by 3 sheets', at(r._groundGroup, 4730, 3310) === 3, at(r._groundGroup, 4730, 3310));
+    ground({ pools: [pool] });
+    assert('R21 lawn + yard fill + ground plane all open over the pool', at(r._groundGroup, 4730, 3310) === 0, at(r._groundGroup, 4730, 3310));
+    assert('R21b …and stay whole beside it', at(r._groundGroup, 1510, 6130) === 3, at(r._groundGroup, 1510, 6130));
+    ground({ pools: [{ ...pool, raisedMm: 1200 }] });
+    assert('R22 an above-ground pool cuts nothing', at(r._groundGroup, 4730, 3310) === 3, at(r._groundGroup, 4730, 3310));
+    // Slab: loop-less floor, and an indoor pool inside a wall loop.
+    r.updateFloor(mkFloor({ pools: [pool] }), scene3d);
+    assert('R23 loop-less slab opens over the pool', at(r._floorGroup, 4730, 3310) === 0 && at(r._floorGroup, 1130, 6710) === 1, `${at(r._floorGroup, 4730, 3310)}`);
+    r.updateFloor(mkFloor({ pools: [pool] }), scene3d, { ground: false });
+    assert('R23b hidden ground layer keeps the slab whole', at(r._floorGroup, 4730, 3310) === 1);
+    const spa = { id: 's', kind: 'spa', points: [{ x: 9500, y: 1500 }, { x: 10500, y: 1500 }, { x: 10500, y: 2500 }, { x: 9500, y: 2500 }] };
+    r.updateFloor(mkFloor({ walls: house, pools: [spa] }), scene3d);
+    assert('R24 indoor spa opens the room slab', at(r._floorGroup, 10130, 1970) === 0 && at(r._floorGroup, 9230, 1310) === 1);
+    // Sunken terrace under the fill; a flat pad INSIDE it survives; a void / basement stair.
+    r.updateFloor(mkFloor({ walls: house }), scene3d);
+    const sunk = { id: 'g2', kind: 'concrete', elevationMm: -600, points: poolPts };
+    const pad = { id: 'g3', kind: 'rock', points: [{ x: 4500, y: 3000 }, { x: 5500, y: 3000 }, { x: 5500, y: 4000 }, { x: 4500, y: 4000 }] };
+    r.updateGroundAreas([lawn, sunk, pad], 'grass', 12000, 8000, house, false, 0, 'grass', {});
+    assert('R25 sunken terrace: only its own patch over it', at(r._groundGroup, 3530, 2410) === 1, at(r._groundGroup, 3530, 2410));
+    assert('R25b pad inside the sunken tier is not cut away', at(r._groundGroup, 4730, 3310) === 2, at(r._groundGroup, 4730, 3310));
+    const vd = { id: 'v', points: spa.points };
+    r.updateGroundAreas([], undefined, 12000, 8000, house, false, 0, 'grass', { voidAreas: [vd], voidDepthMm: 2700 });
+    assert('R26 ground plane opens under a floor void', at(r._groundGroup, 10130, 1970) === 0);
+    r.updateGroundAreas([], undefined, 12000, 8000, house, false, 0, 'grass',
+      { stairs: [{ id: 'st', kind: 'stairs', x: 10000, y: 2000, w: 900, h: 1800, rotation: 0, elevation: -2700 }] });
+    assert('R27 …and under a basement stairwell', at(r._groundGroup, 10130, 1970) === 0);
+    // Two overlapping recesses must not break the triangulation of the rest.
+    r.updateGroundAreas([lawn], 'grass', 12000, 8000, house, false, 0, 'grass',
+      { pools: [pool, { id: 'pl2', kind: 'spa', points: poolPts.map(q => ({ x: q.x + 1500, y: q.y + 500 })) }] });
+    assert('R28 overlapping pools: sheet intact elsewhere', at(r._groundGroup, 1510, 6130) === 3 && at(r._groundGroup, 4730, 3310) === 0);
+  }
+
   // ══ PLANNER — path finish/regen/detach, pool CRUD, backfill, slow-path ══
   {
     class FakeHa {

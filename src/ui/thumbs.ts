@@ -143,9 +143,10 @@ class ThumbService {
         const key = thumbCacheKey(job.desc);
         let url = '';
         try { url = this._capture(job.desc, job.ctx); } catch { url = ''; }
-        if (!url) url = this._fallback(job.desc);
+        // Never PERSIST a fallback tile: one failed capture would stick for the build.
+        if (url) rememberThumb(this._persist, key, url);
+        else url = this._fallback(job.desc);
         this._mem.set(key, url);
-        rememberThumb(this._persist, key, url);
         job.onReady();
       }
       if (this._queue.length) {

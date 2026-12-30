@@ -124,7 +124,8 @@
     const fxBefore = p.actionPressFx.length;
     p.fireAction(ub);
     ok('unbound: no service call', stub.calls.length === before, '');
-    ok('unbound: localState pulse "on"', ub.localState === 'on', ub.localState);
+    // The pulse is the runtime press fx only — never a persisted localState flag.
+    ok('unbound: nothing persisted on the button', ub.localState === undefined, ub.localState);
     ok('press fx recorded', p.actionPressFx.length > fxBefore && p.actionPressFx.some(r => r.id === 'ub'), `n=${p.actionPressFx.length}`);
 
     // ── (4) View-mode refusal ───────────────────────────────────────────────

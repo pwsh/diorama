@@ -139,6 +139,7 @@ export class App extends LitElement {
     attempt();
   }
 
+  private _wired = false;
   override connectedCallback(): void {
     super.connectedCallback();
     injectSharedStyles();
@@ -157,6 +158,10 @@ export class App extends LitElement {
         }
       }
     }
+    // HA re-parents panels, so this runs again on the SAME element — the
+    // self-listeners below must be added once or every re-attach stacks another set.
+    if (this._wired) return;
+    this._wired = true;
     this.addEventListener('connect', e => {
       const { url, token } = (e as CustomEvent).detail as { url: string; token: string };
       this._launch(url, token);
@@ -249,14 +254,18 @@ export class App extends LitElement {
     this._planner.connect(url, token);
     this._planner.addEventListener('conn', () => {
       if (this._planner?.conn === 'auth_invalid') {
-        this._auth?.showError('Token rejected by Home Assistant. Check your token.');
         this._connected = false;
         this.requestUpdate();
+        // The auth screen only exists after this re-render.
+        void this.updateComplete.then(() =>
+          this._auth?.showError('Token rejected by Home Assistant. Check your token.'));
       }
     });
     // Re-render on view switches and floor changes (lit will reconcile children).
     this._planner.addEventListener('config', () => this.requestUpdate());
     this._connected = true;
+    this._tplDone = { floor: false, layers: false };   // a retry gets a fresh Planner
+    this._applyUrlParams(this._planner);
     this.requestUpdate();
   }
 
@@ -286,6 +295,8 @@ export class App extends LitElement {
     } else if (params.has('demo')) {
       this._planner.demoMode = true;
       void this._bootDemo(this._planner, params.get('demo'));
+    } else {
+      this._applyUrlParams(this._planner);
     }
     this.requestUpdate();
   }

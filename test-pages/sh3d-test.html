@@ -131,11 +131,11 @@
   <room level="L0" name="Patio"><point x="0" y="400"/><point x="300" y="400"/><point x="300" y="600"/><point x="0" y="600"/></room>
   <!-- Door on Room A top wall (150,0), Door on Room A right wall (300,100), Window on Room B top wall (500,0) -->
   <doorOrWindow level="L0" name="Front Door" catalogId="eTeks#door" x="150" y="0" angle="0" width="90" depth="10" height="200" elevation="0"/>
-  <doorOrWindow level="L0" name="Side Door" catalogId="eTeks#door" x="300" y="100" angle="90" width="80" depth="10" height="200" elevation="0"/>
+  <doorOrWindow level="L0" name="Side Door" catalogId="eTeks#door" x="300" y="100" angle="1.5707964" width="80" depth="10" height="200" elevation="0"/>
   <doorOrWindow level="L0" name="Window" catalogId="eTeks#window" x="500" y="0" angle="0" width="100" depth="10" height="120" elevation="90"/>
   <!-- Furniture: 2 mappable + 1 unmappable -->
   <pieceOfFurniture level="L0" name="Double Bed" catalogId="eTeks#bed" x="150" y="100" angle="0" width="160" depth="200" height="50"/>
-  <pieceOfFurniture level="L0" name="Sofa" catalogId="eTeks#sofa" x="500" y="100" angle="0" width="200" depth="90" height="85"/>
+  <pieceOfFurniture level="L0" name="Sofa" catalogId="eTeks#sofa" x="500" y="100" angle="1.5707964" width="200" depth="90" height="85"/>
   <pieceOfFurniture level="L0" name="Mysterious Gadget" catalogId="eTeks#42" x="250" y="500" angle="0" width="40" depth="40" height="40"/>
   <!-- Upstairs: 4 walls, SAME coords as Room A → registration check -->
   <wall level="L1" id="wu1" xStart="0" yStart="0" xEnd="300" yEnd="0"/>
@@ -214,6 +214,8 @@
       const sofa = g.furniture.find(f => f.kind === 'sofa');
       ok('bed mapped', !!bed);
       ok('sofa mapped', !!sofa);
+      // Home.xml stores angles in RADIANS, clockwise on screen — same sense as ours.
+      eq('sofa rotation: 1.5707964 rad → 90°', sofa?.rotation, 90);
       ok('gadget NOT mapped (skipped)', !g.furniture.some(f => /gadget/i.test(f.label || '')));
       if (bed) { eq('bed footprint w', bed.w, 1600); eq('bed footprint h', bed.h, 2000); }
       if (bed) { eq('bed x (tx 150)', bed.x, 2000); eq('bed y (ty 100)', bed.y, 5500); }

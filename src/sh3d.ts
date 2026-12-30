@@ -223,6 +223,14 @@ function numAttr(el: Element, attr: string, dflt = NaN): number {
   return Number.isFinite(v) ? v : dflt;
 }
 
+// SH3D writes `angle` in RADIANS (HomeXMLExporter: piece.getAngle()), clockwise
+// on screen. Diorama's rotation is also screen-clockwise and the Y-flip keeps
+// the on-screen picture, so only the unit changes — never the sign.
+function sh3dRotationDeg(el: Element): number {
+  const deg = Math.round(numAttr(el, 'angle', 0) * 180 / Math.PI);
+  return ((deg % 360) + 360) % 360;
+}
+
 // Area centroid of a simple polygon (world mm). Falls back to the vertex mean
 // for a degenerate (zero-area) ring.
 function polygonCentroid(poly: Vec2[]): Vec2 {
@@ -435,9 +443,7 @@ export function convertSh3dHome(doc: Document, opts: Sh3dConvertOptions = {}): S
       const elevationCm = numAttr(dEl, 'elevation', 0);
       const name = (dEl.getAttribute('name') || '').toLowerCase();
       const catalog = (dEl.getAttribute('catalogId') || '').toLowerCase();
-      const angleDeg = numAttr(dEl, 'angle', 0);
-      // SH3D angle is CW in the down-Y plan; our Y-flip mirrors it → negate.
-      const provisional = ((Math.round(-angleDeg) % 360) + 360) % 360;
+      const provisional = sh3dRotationDeg(dEl);
       const isWindow = /window|fenetre|fenêtre/.test(name) || /window|fenetre|fenêtre/.test(catalog) || elevationCm > 0;
 
       if (isWindow) {
@@ -480,8 +486,7 @@ export function convertSh3dHome(doc: Document, opts: Sh3dConvertOptions = {}): S
       const def = FURNITURE_KINDS[kind];
       const w = Math.max(100, Math.round(numAttr(fEl, 'width', def.w / CM_TO_MM) * CM_TO_MM));
       const h = Math.max(100, Math.round(numAttr(fEl, 'depth', def.h / CM_TO_MM) * CM_TO_MM));
-      const angleDeg = numAttr(fEl, 'angle', 0);
-      const rotation = ((Math.round(-angleDeg) % 360) + 360) % 360;   // mirror the Y-flip
+      const rotation = sh3dRotationDeg(fEl);
       const fu: Furniture = {
         id: nextId('fn'), x: tx(numAttr(fEl, 'x', 0)), y: ty(numAttr(fEl, 'y', 0)),
         w, h, kind,

@@ -338,7 +338,7 @@ export function weatherCardLines(
   const list = forecast ?? [];
   for (let i = 0; i < list.length && fc.length < days; i++) {
     const r = list[i];
-    const d = r.datetime ? new Date(r.datetime) : null;
+    const d = r.datetime ? parseCalDate(r.datetime) : null   /* date-only = a LOCAL day */;
     const day = d && !isNaN(d.getTime()) ? WEEKDAYS[d.getDay()] : `+${i + 1}`;
     fc.push({
       day,

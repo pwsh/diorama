@@ -4832,6 +4832,45 @@ export function clipVoidToLoop(loop: Vec2[], poly: Vec2[]): Vec2[] | null {
   return intersectLoopWithRect(loop, poly);
 }
 
+// Do two simple polygons share AREA? Vertices are pulled 5 mm toward their own
+// centroid first, so polygons that merely touch along an edge read as disjoint.
+function _polysOverlap(a: Vec2[], b: Vec2[]): boolean {
+  const ca = polygonCentroid(a), cb = polygonCentroid(b);
+  if (pointInPolygon(ca.x, ca.y, b) && pointInPolygon(ca.x, ca.y, a)) return true;
+  if (pointInPolygon(cb.x, cb.y, a) && pointInPolygon(cb.x, cb.y, b)) return true;
+  const hit = (p: Vec2, c: Vec2, poly: Vec2[]): boolean => {
+    const d = Math.hypot(c.x - p.x, c.y - p.y), t = d > 0 ? Math.min(1, 5 / d) : 0;
+    return pointInPolygon(p.x + (c.x - p.x) * t, p.y + (c.y - p.y) * t, poly);
+  };
+  if (a.some(p => hit(p, ca, b)) || b.some(p => hit(p, cb, a))) return true;
+  return a.some((p, i) => b.some((q, j) =>
+    _segCrossesProper(p, a[(i + 1) % a.length], q, b[(j + 1) % b.length], 5)));
+}
+
+/**
+ * The holes a flat ground sheet (`outer`) needs so that things dug BELOW it —
+ * pool basins, sunken terraces, stairwells — are not buried under it. Each
+ * polygon is clipped to the sheet; one that overlaps a hole already `taken` or
+ * a larger accepted one is dropped, because earcut needs disjoint holes and the
+ * bigger hole already opens the shared area. Pure; world mm in and out.
+ */
+export function recessHoles(outer: Vec2[], polys: Vec2[][], taken: Vec2[][] = []): Vec2[][] {
+  const out: Vec2[][] = [];
+  const own = Math.abs(polygonArea(outer));
+  const bySize = polys.filter(p => p.length >= 3)
+    .map(p => ({ p, area: Math.abs(polygonArea(p)) }))
+    // A sheet lying INSIDE the recess (a pad in a sunken lawn) is on top of it.
+    .filter(e => e.area < own)
+    .sort((a, b) => b.area - a.area);
+  for (const { p } of bySize) {
+    const c = clipVoidToLoop(outer, p);
+    if (!c || Math.abs(polygonArea(c)) < 1e4) continue;   // < 0.01 m² = sliver
+    if (taken.some(t => _polysOverlap(c, t)) || out.some(t => _polysOverlap(c, t))) continue;
+    out.push(c);
+  }
+  return out;
+}
+
 // Hex (#rgb / #rrggbb) → {r,g,b} 0..255. Returns null on parse failure.
 export function hexToRgb(hex: string): { r: number; g: number; b: number } | null {
   let h = hex.trim().replace('#', '');
@@ -5109,8 +5148,10 @@ function outerLoops(loops: Vec2[][]): Vec2[][] {
 // its midpoint lies on that room loop's path; a segment on exactly ONE loop is
 // exterior (room on one side, outside on the other), on TWO loops it's an
 // interior partition, on ZERO loops (standalone wall) it's NOT exterior.
-export function outerWallSegments(walls: Wall[]): WallSegment[] {
-  const loops = outerLoops(closedWallLoops(walls));
+// `wallLoops` = the caller's cached closedWallLoops(walls) (the 2D painter runs this
+// every frame); absent → computed here.
+export function outerWallSegments(walls: Wall[], wallLoops?: Vec2[][]): WallSegment[] {
+  const loops = outerLoops(wallLoops ?? closedWallLoops(walls));
   const out: WallSegment[] = [];
   for (const w of walls) {
     for (let i = 0; i < w.points.length - 1; i++) {

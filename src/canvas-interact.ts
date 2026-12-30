@@ -103,6 +103,13 @@ export function cancelCanvasDrag(p: Planner): void {
     const o = p.objectsBy[sa.id]?.[drag.oi];
     if (o) o.radius = drag.startR;
   }
+  // A left / bottom edge drag also moved state OUTSIDE the floor (geo landmarks,
+  // the queued presence-history remap) — reverse it before the floor restore.
+  if (drag.kind === 'floorEdge' && (drag.applied.x !== 0 || drag.applied.y !== 0))
+    p.translateFloorContent(-drag.applied.x, -drag.applied.y);
+  // The restore may remove a just-inserted vertex; a kept index would then name
+  // its neighbour and Delete would remove that one.
+  p.selectedVertex = null;
   const f = p.floor();
   if (snapRec && snapRec.floorId === f.id) {
     try {
@@ -794,7 +801,10 @@ export function connectWallEnds(
   for (const ei of ends) {
     const pt = wall.points[ei];
     const t = bestWeldTarget(f, wall.id, pt, selfOppositeFor(ei));
-    if (t) { wall.points[ei] = { x: t.p.x, y: t.p.y }; changed = true; }
+    // Never weld onto this end's own neighbour vertex: a stub shorter than the
+    // weld radius would collapse to zero length on the wall it stands on.
+    const nb = wall.points[ei === 0 ? 1 : ei - 1];
+    if (t && distMM(t.p, nb) > 1) { wall.points[ei] = { x: t.p.x, y: t.p.y }; changed = true; }
   }
   return changed;
 }
@@ -897,8 +907,6 @@ export function identifyAt(p: Planner, view: View, mm: Vec2): boolean {
   if (wEnd) return go('window', wEnd.win.id);
   const wHit = hitWindow(p, view, mm);
   if (wHit) return go('window', wHit.win.id);
-  const wall = hitWall(p, mm);
-  if (wall) return go('wall', wall.id);
   const eh = hitEnvSensor(p, view, mm);
   if (eh) return go('env', eh.id);
   const ich = hitInfoCard(p, view, mm);
@@ -935,6 +943,8 @@ export function identifyAt(p: Planner, view: View, mm: Vec2): boolean {
   if (flagH) return go('flagpole', flagH.id);
   const solH = hitSolarPanel(p, view, mm);
   if (solH) return go('solar', solH.id);
+  const wall = hitSensor(p, view, mm) ? null : hitWall(p, mm);
+  if (wall) return go('wall', wall.id);
   if (dimsInteractive(p)) {
     const rbH = hitRulerBody(p, view, mm);
     if (rbH) return go('ruler', rbH.id);
@@ -1318,12 +1328,6 @@ function mouseDownInner(p: Planner, canvas: HTMLCanvasElement, view: View, e: Mo
                start: { x: wHit.win.x, y: wHit.win.y } };
     canvas.style.cursor = 'grabbing'; e.preventDefault(); return;
   }
-  const wh = hitWall(p, mm);
-  if (wh) {
-    p.drag = { kind: 'wallMove', wallId: wh.id, startMm: mm,
-               startPts: wh.points.map(pt => ({ ...pt })) };
-    canvas.style.cursor = 'grabbing'; e.preventDefault(); return;
-  }
   const erh = hitEnvResizeHandle(p, view, mm);
   if (erh) {
     p.drag = { kind: 'envResize', id: erh.id,
@@ -1438,6 +1442,15 @@ function mouseDownInner(p: Planner, canvas: HTMLCanvasElement, view: View, e: Mo
     if (p.activeSolarId !== solH.id) p.activeSolarId = solH.id; p.markSelectionHot();
     p.drag = { kind: 'solar', id: solH.id, startMm: mm, start: { x: solH.x, y: solH.y } };
     canvas.style.cursor = 'grabbing'; e.preventDefault(); p.emitConfig(); return;
+  }
+  // Wall body — AFTER every point fixture: plates snap 60–70 mm off the wall axis,
+  // well inside hitWall's 150 mm reach, so a wall-first test made them unclickable.
+  // A wall-mounted mmWave sensor (hit-tested further down) wins the same way.
+  const wh = hitSensor(p, view, mm) ? null : hitWall(p, mm);
+  if (wh) {
+    p.drag = { kind: 'wallMove', wallId: wh.id, startMm: mm,
+               startPts: wh.points.map(pt => ({ ...pt })) };
+    canvas.style.cursor = 'grabbing'; e.preventDefault(); return;
   }
   // Ruler body — select it (no whole-ruler drag; move via endpoint handles).
   // Low priority (after fixtures/furniture) so a thin line never swallows their
@@ -2234,12 +2247,13 @@ export function onCanvasMouseMove(p: Planner, canvas: HTMLCanvasElement, view: V
 export function onCanvasMouseUp(p: Planner, canvas: HTMLCanvasElement, e?: MouseEvent): void {
   if (!p.drag) return;
   // An Alt press that never moved is an IDENTIFY gesture, not a drop: abandon
-  // the drag with NO release logic (nothing moved, so nothing to save, weld,
-  // wall-snap or fire) and leave `dragJustEnded` false so the follow-up click
-  // reaches onCanvasClick, which owns the identify (it has the `view` the hit
-  // sweep needs). Presses that started no drag skip straight there.
+  // the drag with NO release logic (nothing to save, weld, wall-snap or fire),
+  // restoring the press snapshot — sub-slop jitter already nudged the item and an
+  // insert handle already spliced a vertex — and leave `dragJustEnded` false so
+  // the follow-up click reaches onCanvasClick, which owns the identify (it has
+  // the `view` the hit sweep needs). Presses that started no drag skip straight there.
   if (altIdentifyAt(e)) {
-    p.drag = null; p.alignGuides = []; p.alignPool = null; dragSnap = null;
+    cancelCanvasDrag(p);
     canvas.style.cursor = 'default';
     return;
   }
@@ -2249,6 +2263,8 @@ export function onCanvasMouseUp(p: Planner, canvas: HTMLCanvasElement, e?: Mouse
   const drag = p.drag;
   notePressMove(e);          // the release point counts toward click-vs-drag too
   dragSnap = null;           // committed — nothing left to cancel
+  // NB the drag itself skips locked items, so the release snaps below (grid + wall
+  // lock) must too — else a locked plate jumps to a wall up to 500 mm away.
   p.drag = null;
   p.dragJustEnded = true;
   p.alignGuides = [];
@@ -2257,19 +2273,19 @@ export function onCanvasMouseUp(p: Planner, canvas: HTMLCanvasElement, e?: Mouse
 
   if (drag.kind === 'sensor') {
     const s = f.sensors.find(x => x.id === drag.id);
-    if (s) { s.x = snap(s.x, 10); s.y = snap(s.y, 10); }
+    if (s && !s.locked) { s.x = snap(s.x, 10); s.y = snap(s.y, 10); }
     p.save();
   } else if (drag.kind === 'motion') {
     const m = f.motionSensors.find(x => x.id === drag.id);
-    if (m) { m.x = snap(m.x, 10); m.y = snap(m.y, 10); }
+    if (m && !m.locked) { m.x = snap(m.x, 10); m.y = snap(m.y, 10); }
     p.save();
   } else if (drag.kind === 'env') {
     const en = f.envSensors.find(x => x.id === drag.id);
-    if (en) { en.x = snap(en.x, 10); en.y = snap(en.y, 10); }
+    if (en && !en.locked) { en.x = snap(en.x, 10); en.y = snap(en.y, 10); }
     p.save();
   } else if (drag.kind === 'info') {
     const ic = (f.infoCards ?? []).find(x => x.id === drag.id);
-    if (ic) {
+    if (ic && !ic.locked) {
       ic.x = snap(ic.x, 10); ic.y = snap(ic.y, 10);
       snapInfoCardToWall(ic, f.walls);   // wall mount → flush on release (no-op for surface/floor)
     }
@@ -2281,7 +2297,7 @@ export function onCanvasMouseUp(p: Planner, canvas: HTMLCanvasElement, e?: Mouse
     p.save();
   } else if (drag.kind === 'ble') {
     const bp = (f.bleProxies ?? []).find(x => x.id === drag.id);
-    if (bp) { bp.x = snap(bp.x, 10); bp.y = snap(bp.y, 10); }
+    if (bp && !bp.locked) { bp.x = snap(bp.x, 10); bp.y = snap(bp.y, 10); }
     p.save();
   } else if (drag.kind === 'alarm') {
     const ap = (f.alarmPanels ?? []).find(x => x.id === drag.id);
@@ -2291,7 +2307,7 @@ export function onCanvasMouseUp(p: Planner, canvas: HTMLCanvasElement, e?: Mouse
       if (isClickRelease(ap, drag.start)) {
         ap.x = drag.start.x; ap.y = drag.start.y;
         openAlarmModal(canvas, ap.id);
-      } else {
+      } else if (!ap.locked) {
         ap.x = snap(ap.x, 10); ap.y = snap(ap.y, 10);
         snapAlarmToWall(ap, f.walls);
         p.save();
@@ -2305,7 +2321,7 @@ export function onCanvasMouseUp(p: Planner, canvas: HTMLCanvasElement, e?: Mouse
       // to the nearest wall (like a switch/alarm, no ganging).
       if (isClickRelease(cp, drag.start)) {
         cp.x = drag.start.x; cp.y = drag.start.y;
-      } else {
+      } else if (!cp.locked) {
         cp.x = snap(cp.x, 10); cp.y = snap(cp.y, 10);
         snapCalendarToWall(cp, f.walls);
         p.save();
@@ -2319,7 +2335,7 @@ export function onCanvasMouseUp(p: Planner, canvas: HTMLCanvasElement, e?: Mouse
       if (isClickRelease(th, drag.start)) {
         th.x = drag.start.x; th.y = drag.start.y;
         openThermostatModal(canvas, th.id);
-      } else {
+      } else if (!th.locked) {
         th.x = snap(th.x, 10); th.y = snap(th.y, 10);
         snapThermostatToWall(th, f.walls);
         p.save();
@@ -2334,7 +2350,7 @@ export function onCanvasMouseUp(p: Planner, canvas: HTMLCanvasElement, e?: Mouse
       if (isClickRelease(ab, drag.start)) {
         ab.x = drag.start.x; ab.y = drag.start.y;
         p.fireAction(ab);
-      } else {
+      } else if (!ab.locked) {
         ab.x = snap(ab.x, 10); ab.y = snap(ab.y, 10);
         snapActionButtonToWall(ab, f.walls);
         p.save();
@@ -2354,7 +2370,7 @@ export function onCanvasMouseUp(p: Planner, canvas: HTMLCanvasElement, e?: Mouse
         // test trigger, bound = display-only.
         if (ss.kind === 'siren') p.triggerSiren(ss);
         else if (!ss.entity_id) p.toggleItem(ss);
-      } else {
+      } else if (!ss.locked) {
         ss.x = snap(ss.x, 10); ss.y = snap(ss.y, 10);
         p.save();
       }
@@ -2368,7 +2384,7 @@ export function onCanvasMouseUp(p: Planner, canvas: HTMLCanvasElement, e?: Mouse
       if (isClickRelease(ab, drag.start)) {
         ab.x = drag.start.x; ab.y = drag.start.y;
         p.acknowledgeAlertBeacon(ab);
-      } else {
+      } else if (!ab.locked) {
         ab.x = snap(ab.x, 10); ab.y = snap(ab.y, 10);
         p.save();
       }
@@ -2382,7 +2398,7 @@ export function onCanvasMouseUp(p: Planner, canvas: HTMLCanvasElement, e?: Mouse
       if (isClickRelease(ro, drag.start)) {
         ro.x = drag.start.x; ro.y = drag.start.y;
         p.toggleRobot(ro);
-      } else {
+      } else if (!ro.locked) {
         ro.x = snap(ro.x, 10); ro.y = snap(ro.y, 10);
         const rs = p.robotStates[ro.id];
         if (rs) {
@@ -2394,7 +2410,7 @@ export function onCanvasMouseUp(p: Planner, canvas: HTMLCanvasElement, e?: Mouse
     }
   } else if (drag.kind === 'camera') {
     const cam = (f.cameras ?? []).find(x => x.id === drag.id);
-    if (cam) { cam.x = snap(cam.x, 10); cam.y = snap(cam.y, 10); }
+    if (cam && !cam.locked) { cam.x = snap(cam.x, 10); cam.y = snap(cam.y, 10); }
     p.save();
   } else if (drag.kind === 'cameraRotate') {
     p.save();
@@ -2407,7 +2423,7 @@ export function onCanvasMouseUp(p: Planner, canvas: HTMLCanvasElement, e?: Mouse
       if (isClickRelease(pr, drag.start)) {
         pr.x = drag.start.x; pr.y = drag.start.y;
         p.toggleItem(pr);
-      } else {
+      } else if (!pr.locked) {
         pr.x = snap(pr.x, 10); pr.y = snap(pr.y, 10);
         p.save();
       }
@@ -2421,7 +2437,7 @@ export function onCanvasMouseUp(p: Planner, canvas: HTMLCanvasElement, e?: Mouse
       if (isClickRelease(vv, drag.start)) {
         vv.x = drag.start.x; vv.y = drag.start.y;
         p.toggleValve(vv);
-      } else {
+      } else if (!vv.locked) {
         vv.x = snap(vv.x, 10); vv.y = snap(vv.y, 10);
         p.save();
       }
@@ -2435,7 +2451,7 @@ export function onCanvasMouseUp(p: Planner, canvas: HTMLCanvasElement, e?: Mouse
       if (isClickRelease(pg, drag.start)) {
         pg.x = drag.start.x; pg.y = drag.start.y;
         if (pg.allowControl !== false) p.toggleItem(pg);
-      } else {
+      } else if (!pg.locked) {
         pg.x = snap(pg.x, 10); pg.y = snap(pg.y, 10);
         snapPlugToWall(pg, f.walls);
         p.save();
@@ -2450,7 +2466,7 @@ export function onCanvasMouseUp(p: Planner, canvas: HTMLCanvasElement, e?: Mouse
       if (isClickRelease(sz, drag.start)) {
         sz.x = drag.start.x; sz.y = drag.start.y;
         p.toggleItem(sz);
-      } else {
+      } else if (!sz.locked) {
         sz.x = snap(sz.x, 10); sz.y = snap(sz.y, 10);
         p.save();
       }
@@ -2459,11 +2475,11 @@ export function onCanvasMouseUp(p: Planner, canvas: HTMLCanvasElement, e?: Mouse
     // Display-only fixture (no click-to-toggle): a release just grid-snaps the
     // base (free placement, no wall snap).
     const fpz = (f.flagpoles ?? []).find(x => x.id === drag.id);
-    if (fpz) { fpz.x = snap(fpz.x, 10); fpz.y = snap(fpz.y, 10); p.save(); }
+    if (fpz && !fpz.locked) { fpz.x = snap(fpz.x, 10); fpz.y = snap(fpz.y, 10); p.save(); }
   } else if (drag.kind === 'solar') {
     // Display-only too (the array aims itself at the sun — nothing to toggle).
     const spz = (f.solarPanels ?? []).find(x => x.id === drag.id);
-    if (spz) { spz.x = snap(spz.x, 10); spz.y = snap(spz.y, 10); p.save(); }
+    if (spz && !spz.locked) { spz.x = snap(spz.x, 10); spz.y = snap(spz.y, 10); p.save(); }
   } else if (drag.kind === 'pzoneVert') {
     const z = (f.presenceZones ?? []).find(x => x.id === drag.id);
     if (z && z.points[drag.idx]) z.points[drag.idx] = { x: snap(z.points[drag.idx].x, 10), y: snap(z.points[drag.idx].y, 10) };
@@ -2525,7 +2541,7 @@ export function onCanvasMouseUp(p: Planner, canvas: HTMLCanvasElement, e?: Mouse
         // or (unbound) the item's local control state.
         it.x = drag.start.x; it.y = drag.start.y;
         p.toggleItem(it);
-      } else {
+      } else if (!it.locked) {
         // Fixtures snap on release (like doors/windows snapOpeningToWall):
         // step lights flush to a wall face / stair edge; fireplaces flush to a
         // wall face (back to the wall, opening to the room); switches to a wall
@@ -2581,8 +2597,9 @@ export function onCanvasMouseUp(p: Planner, canvas: HTMLCanvasElement, e?: Mouse
         // push-out + seat tuck), so a deliberate Alt-placement always sticks.
         // snapFurnitureToSurface stays live even under Alt — mounting is a
         // semantic (mountOnId/elevation parenting), not a cosmetic snap.
+        const px = piece.x, py = piece.y;
         if (!free) snapStairEdges(f, piece);
-        snapFurnitureToSurface(f, piece, p.store.customObjects);
+        if (!piece.locked) snapFurnitureToSurface(f, piece, p.store.customObjects);
         // Keep the piece off wall slabs (edge locks flush to the wall face).
         // Mounted-on-surface items follow their host; locked pieces never move.
         // STAIRS-FAMILY pieces are EXEMPT (2026-08-09, user-reported "I need to
@@ -2604,9 +2621,12 @@ export function onCanvasMouseUp(p: Planner, canvas: HTMLCanvasElement, e?: Mouse
           // Live-parent: re-settle a moved surface host's mounted pieces onto
           // its top (they followed the host live; this re-affirms elevation /
           // mountOnId). Locked mounted pieces stayed put — skip them.
+          // The resolvers above may have pushed the host off a wall AFTER the live
+          // follow, so carry that last delta too or the pieces slide off its top.
           if (resolveFurnitureDef(piece, p.store.customObjects).surface) {
             for (const m of f.furniture) {
               if (m.mountOnId === piece.id && !m.locked) {
+                m.x += piece.x - px; m.y += piece.y - py;
                 snapFurnitureToSurface(f, m, p.store.customObjects);
               }
             }
@@ -2631,7 +2651,7 @@ export function onCanvasMouseUp(p: Planner, canvas: HTMLCanvasElement, e?: Mouse
       if (isClickRelease(door, drag.start)) {
         door.x = drag.start.x; door.y = drag.start.y;
         p.toggleItem(door);
-      } else {
+      } else if (!door.locked) {
         door.x = snap(door.x, 10); door.y = snap(door.y, 10);
         snapOpeningToWall(f, door);
         // Silent gate default when a still-kindless door lands on a fence/hedge.
@@ -2650,7 +2670,7 @@ export function onCanvasMouseUp(p: Planner, canvas: HTMLCanvasElement, e?: Mouse
       if (isClickRelease(win, drag.start)) {
         win.x = drag.start.x; win.y = drag.start.y;
         p.toggleItem(win);
-      } else {
+      } else if (!win.locked) {
         win.x = snap(win.x, 10); win.y = snap(win.y, 10);
         snapOpeningToWall(f, win);
         p.save();
@@ -3593,6 +3613,21 @@ export function onCanvasClick(p: Planner, canvas: HTMLCanvasElement, view: View,
   }
 }
 
+// Is any item (fixture / furniture / opening) under the point — i.e. would a
+// press here grab something other than the wall itself?
+function itemBodyAt(p: Planner, view: View, mm: Vec2): boolean {
+  return !!(hitFixture(p, mm, Math.max(250, hitPx(view) * 3)) || hitFurniture(p, mm) ||
+    hitDoorLock(p, view, mm) || hitDoor(p, view, mm) ||
+    hitWindowCurtain(p, view, mm) || hitWindow(p, view, mm) ||
+    hitEnvSensor(p, view, mm) || hitInfoCard(p, view, mm) || hitActionButton(p, view, mm) ||
+    hitMotionSensor(p, view, mm) || hitBleProxy(p, view, mm) || hitAlarmPanel(p, view, mm) ||
+    hitCalendarPanel(p, view, mm) || hitThermostat(p, view, mm) || hitSafetySensor(p, view, mm) ||
+    hitAlertBeacon(p, view, mm) || hitRobot(p, view, mm) || hitCamera(p, view, mm) ||
+    hitProjector(p, view, mm) || hitValve(p, view, mm) || hitPlug(p, view, mm) ||
+    hitSprinklerZone(p, view, mm) || hitFlagpole(p, view, mm) || hitSolarPanel(p, view, mm) ||
+    hitSensor(p, view, mm));
+}
+
 // Dblclick on a SCREEN furniture piece (tv / wall_tv / either projection
 // screen — isScreenKind) with a bound entity → open the media control modal.
 // Returns true if it consumed the event. Unbound screens (and non-screen
@@ -3758,6 +3793,9 @@ export function onCanvasDblClick(p: Planner, canvas: HTMLCanvasElement, view: Vi
     // Double-click a wall BODY to cycle its kind: full → half → railing →
     // invisible → full. (Wall kinds have no editor panel; this plus the
     // new-wall kind picker in the tools area covers them.)
+    // Not when something else is under the cursor: doors, windows and wall plates
+    // all sit ON a wall, and double-clicking one must not rebuild the wall.
+    if (itemBodyAt(p, view, mm)) return;
     const wb = hitWall(p, mm);
     if (wb && !wb.locked) {
       const order: import('./types.js').WallKind[] = ['full', 'half', 'railing', 'invisible'];

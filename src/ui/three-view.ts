@@ -11,7 +11,7 @@ import { localToWorld, transformVerts, pointInPolygon, sensorColor, hexToInt, mo
 import { compass8, fmtDistanceM } from '../geo.js';
 import { resolveNorth, markerScaleOf } from '../compass.js';
 import { parseNowPlaying, isMediaPlayerId } from '../geometry.js';
-import { robotProgress } from '../geometry.js';
+import { robotProgress, printerProgress } from '../geometry.js';
 import { poolWaterColor } from '../geometry.js';
 import { floorsUnionCenter, resolvePivotMode } from '../geometry.js';
 import { floorElevationMm, voidDepthBelowMm, resolveGroundLevelMm, bgGroundInkKey,
@@ -20,7 +20,7 @@ import { resolveScreenContent } from '../surfaces.js';
 import { resolveScenePreset, resolveTimeBucket } from '../time-of-day.js';
 import {
   conditionIntensity, weatherEffectEnabled, worstAlertSeverity, weatherRebuildKey,
-  weatherWindBucket, uvBand, demoSunAltAz, demoMoonPhase,
+  weatherWindBucket, uvBand, demoSunAltAz, demoMoonPhase, tempText,
 } from '../weather.js';
 import {
   sunAzimuthPlanDeg, sunElevationDeg as sunElevationDegOf, resolveSunPlan, compassToPlanDeg,
@@ -351,7 +351,10 @@ export class ThreeView extends LitElement {
         ((err as Error).message || String(err)) + '</pre></div>';
       return;
     }
-    if (!this.isConnected) return;  // user switched away during download
+    // Detached during the download: mark initialized so a later re-attach of the
+    // same element re-runs _setup (connectedCallback gates on it).
+    if (!this.isConnected) { this._initialized = true; return; }
+    if (this._renderer) return;     // a concurrent _setup (re-attach) won
     this._renderer = new mod.ThreeDRenderer(this._area);
     await this._renderer.load();
     this._ro = new ResizeObserver(() => {
@@ -510,6 +513,9 @@ export class ThreeView extends LitElement {
         if (fu) { fu.doorOpen = !fu.doorOpen; p.save(); p.emitConfig(); }
         return;
       }
+      // A logic light is a read-only computed display even when it also carries
+      // an entity_id (toggleItem's guard; toggleEntity below would bypass it).
+      if (kind === 'light' && byFixtureId(p.floor().lights, fixtureId)?.logic?.entityId) return;
       // toggleEntity/toggleItem refuse in view-only mode.
       if (entity_id) { p.toggleEntity(entity_id); return; }
       // Unbound fixture → local control: resolve the item by kind + id and flip
@@ -1438,6 +1444,11 @@ export class ThreeView extends LitElement {
             const raw = stOf(fu.printProgressEntity);
             const pp = parseFloat(raw);
             clim += `:${isFinite(pp) ? Math.round(pp / 2) : raw}`;
+          } else if (fu.kind === 'printer_3d') {
+            // Progress may instead be an ATTRIBUTE of the bound entity, which
+            // moves while the state string stays 'printing'.
+            const pp = printerProgress(cst);
+            clim += `:${pp == null ? '' : Math.round(pp / 2)}`;
           }
         }
         // Network rack: the ONE derived value the 3D build consumes is the
@@ -1495,7 +1506,7 @@ export class ThreeView extends LitElement {
       const keyFloor = `${p.configRev}|${effPreset}|${effGroundMm}|` +
         `${layers.furniture !== false}|${layers.appliances !== false}|` +
         `${layers.bg !== false}|${layers.walls !== false}|` +
-        `${layers.grid !== false}|` +
+        `${layers.grid !== false}|${layers.ground !== false}|` +
         `${layers.labels !== false}|${applianceKey}|${roomOccKey}|${selCustomId}|${areaRoomKey}|` +
         // POST-MERGE glassHouse / wallCutaway: a card's live `scene3dOverride`
         // edit changes them WITHOUT a configRev bump, and updateFloor bakes both
@@ -1813,7 +1824,7 @@ export class ThreeView extends LitElement {
         // Hash the FULL headline list (a 120-char truncation left every change
         // past the first headline or two invisible — the ticker never rebuilt).
         ? `${s.id}:news:${(s.headlines ?? []).length}:${fnvHex((s.headlines ?? []).join('¦'))}`
-        : `${s.id}:weather:${tvWn?.condition ?? '-'}:${typeof tvWn?.tempC === 'number' ? Math.round(tvWn.tempC) : '-'}:${p.forecastDaily?.length ?? 0}:${p.forecastDaily?.[0]?.temperature ?? '-'}`).join('|');
+        : `${s.id}:weather:${tvWn?.condition ?? '-'}:${typeof tvWn?.tempC === 'number' ? tempText(tvWn.tempC, p.store.imperial === true) : '-'}:${p.forecastDaily?.length ?? 0}:${p.forecastDaily?.[0]?.temperature ?? '-'}`).join('|');
 
       // Now-playing cards (#11): sprites above media_player-bound furniture that
       // is playing/paused. Own dirty key = configRev + per-media (state|title|
@@ -1823,7 +1834,7 @@ export class ThreeView extends LitElement {
         f.furniture.filter(fu => fu.entity_id?.startsWith('media_player.')).map(fu => {
           const s = states[fu.entity_id!];
           const a = s?.attributes as Record<string, unknown> | undefined;
-          return `${fu.id}:${s?.state ?? '-'}:${(a?.media_title as string) ?? ''}:${(a?.entity_picture as string) ?? ''}`;
+          return `${fu.id}:${s?.state ?? '-'}:${(a?.media_title as string) ?? ''}:${(a?.media_artist as string) ?? ''}:${(a?.entity_picture as string) ?? ''}`;
         }).join('|') + '||' + screenKey;
       if (keyNP !== this._keyNowPlaying) {
         this._keyNowPlaying = keyNP;
@@ -1940,10 +1951,15 @@ export class ThreeView extends LitElement {
       const groundPlane = scBase.groundPlane && scBase.groundPlane !== 'none' ? scBase.groundPlane : undefined;
       const gpBucket = groundPlane ? Math.round((r.groundPlaneHalfSizeMm?.() ?? 400000) / 200000) : 0;
       const keyGround = `${p.configRev}|${f.yardFill ?? ''}|${f.w | 0}x${f.d | 0}|${wallHash}|${groundLevelMm}|` +
-        `${!!scBase.glassHouse}|${groundHash}|${groundPlane ?? ''}:${gpBucket}`;
+        `${!!scBase.glassHouse}|${groundHash}|${groundPlane ?? ''}:${gpBucket}|${layers?.furniture !== false}`;
       if (keyGround !== this._keyGround) {
         this._keyGround = keyGround;
-        r.updateGroundAreas(groundList, f.yardFill, f.w, f.d, f.walls ?? [], !!scBase.glassHouse, groundLevelMm, groundPlane);
+        r.updateGroundAreas(groundList, f.yardFill, f.w, f.d, f.walls ?? [], !!scBase.glassHouse, groundLevelMm, groundPlane, {
+          // Dug below grade → the opaque sheets need holes there (all structural:
+          // configRev covers them; the furniture layer flag is folded below).
+          pools: f.pools ?? [], voidAreas: f.voidAreas ?? [], voidDepthMm: voidDepthBelowMm(p.store.floors, f.id),
+          stairs: layers?.furniture !== false ? f.furniture : [],
+        });
       }
 
       // Pools / spas (T4): structural geometry + a bound-entity state hash (heater

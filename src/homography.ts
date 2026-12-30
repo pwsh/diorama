@@ -76,13 +76,21 @@ function solveLinear(A: number[][], b: number[]): number[] | null {
 // singular/degenerate (e.g. collinear) system.
 export function solveHomography(pairs: HgPair[]): number[] | null {
   if (!pairs || pairs.length < 4) return null;
+  for (const p of pairs) if (![p.u, p.v, p.x, p.y].every(Number.isFinite)) return null;
+
+  // Hartley normalization: centre + scale pixels and mm before solving. Raw
+  // columns span 1 … u·x ≈ 1e7, and the normal equations SQUARE that, so every
+  // realistic ≥5-point calibration tripped the singularity test ("degenerate").
+  const src = normalizer(pairs.map(p => [p.u, p.v]));
+  const dst = normalizer(pairs.map(p => [p.x, p.y]));
+  if (!src || !dst) return null;
 
   // Build the 2N×8 design matrix M and RHS r (M h = r, h the 8 unknowns).
   const rows: number[][] = [];
   const rhs: number[] = [];
   for (const p of pairs) {
-    const { u, v, x, y } = p;
-    if (![u, v, x, y].every(Number.isFinite)) return null;
+    const u = (p.u - src.cx) * src.s, v = (p.v - src.cy) * src.s;
+    const x = (p.x - dst.cx) * dst.s, y = (p.y - dst.cy) * dst.s;
     rows.push([u, v, 1, 0, 0, 0, -u * x, -v * x]); rhs.push(x);
     rows.push([0, 0, 0, u, v, 1, -u * y, -v * y]); rhs.push(y);
   }
@@ -106,7 +114,24 @@ export function solveHomography(pairs: HgPair[]): number[] | null {
   }
   if (!h) return null;
   if (!h.every(Number.isFinite)) return null;
-  return [h[0], h[1], h[2], h[3], h[4], h[5], h[6], h[7], 1];
+  // Denormalize: H = T_dst⁻¹ · Hn · T_src, rescaled back to h33 = 1.
+  const col = (a: number, b: number, c: number): [number, number, number] =>
+    [a * src.s, b * src.s, c - (a * src.cx + b * src.cy) * src.s];
+  const r0 = col(h[0], h[1], h[2]), r1 = col(h[3], h[4], h[5]), r2 = col(h[6], h[7], 1);
+  const out = [
+    ...r0.map((n, i) => n / dst.s + dst.cx * r2[i]),
+    ...r1.map((n, i) => n / dst.s + dst.cy * r2[i]),
+    ...r2,
+  ].map(n => n / r2[2]);
+  return out.every(Number.isFinite) ? out : null;
+}
+
+// Centroid + scale (mean distance → √2) of a point set; null when all coincide.
+function normalizer(pts: number[][]): { cx: number; cy: number; s: number } | null {
+  const n = pts.length;
+  const cx = pts.reduce((a, p) => a + p[0], 0) / n, cy = pts.reduce((a, p) => a + p[1], 0) / n;
+  const d = pts.reduce((a, p) => a + Math.hypot(p[0] - cx, p[1] - cy), 0) / n;
+  return d > 0 ? { cx, cy, s: Math.SQRT2 / d } : null;
 }
 
 // Project an image pixel (u, v) through a solved homography to floor mm. Returns

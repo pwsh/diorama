@@ -255,6 +255,14 @@
       is_day: 1, uv_index: 8.6, cloud_cover: 40 }).uvIndex, 8.6, 1e-6);
     eq('openmeteo uv absent → null',
        parseOpenMeteoCurrent({ is_day: 1, weather_code: 0 }).uvIndex, null);
+    // A variable the local model lacks arrives as JSON null — absent, never 0.
+    {
+      const n = parseOpenMeteoCurrent({ weather_code: 0, is_day: 1, visibility: null, temperature_2m: null });
+      eq('openmeteo null visibility → null (not 0 km fog)', n.visibilityKm, null);
+      eq('openmeteo null temperature → null', n.tempC, null);
+      const d = parseOpenMeteoForecast({ daily: { time: ['2026-07-20'], weather_code: [0] } }).daily[0];
+      eq('openmeteo daily date is a LOCAL day', new Date(d.datetime).getDate(), 20);
+    }
     eq('openmeteo sunny day', parseOpenMeteoCurrent({ weather_code: 0, is_day: 1 }).condition, 'sunny');
     // Entity source reads attributes.uv_index (Met.no & similar; null elsewhere).
     eq('entity uv_index parse', resolveWeatherEntity('sunny', { uv_index: 7 }, {}).uvIndex, 7);
@@ -672,7 +680,7 @@
       // must never reach out (it has to work offline).
       let fetches = 0;
       const realFetch = window.fetch;
-      window.fetch = (...a) => { fetches++; return realFetch.apply(window, a); };
+      window.fetch = (...a) => { if (!String(a[0]).includes('/diorama/shared/')) fetches++; return realFetch.apply(window, a); };
       try {
         localStorage.removeItem('diorama:store:v1');
         localStorage.removeItem('diorama:configs');
@@ -723,9 +731,10 @@
         // 4. Switch back to a real source → the entity path takes over and the
         //    demo block is left intact (switching back restores it).
         ha.states['weather.home'] = {
-          entity_id: 'weather.home', state: 'sunny',
+          entity_id: 'weather.home', state: 'sunny',   // (sun.sun up, or the page fails after dark)
           attributes: { temperature: 25, temperature_unit: '°C', friendly_name: 'Home' },
         };
+        ha.states['sun.sun'] = { entity_id: 'sun.sun', state: 'above_horizon', attributes: { elevation: 40 } };
         p.setWeather(x => { x.source = 'entity'; x.entityId = 'weather.home'; });
         eq('planner: entity source takes over', p.weatherNow.condition, 'sunny');
         eq('planner: entity temp',    p.weatherNow.tempC, 25);

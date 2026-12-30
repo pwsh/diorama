@@ -1,7 +1,7 @@
 # Project status & pick-up guide
 
-Last updated: 2026-09-26, at **v0.66.1** + unreleased work on main (see the
-top ledger entry). This is the single document to read (alongside
+Last updated: 2026-12-29, at **v0.67.0** + unreleased work on main (drafted
+as v0.67.1 in `src/changelog.ts`; see the top ledger entries). This is the single document to read (alongside
 `CLAUDE.md`) to resume work with full context.
 
 ## Where things stand
@@ -466,7 +466,40 @@ instance.
 
 ### Shipped since the DESIGN-sims arc (reverse order)
 
-- **Settings drawer closable on phones** (2026-10-23, uncommitted,
+- **Second full review batch: deps, HA 2026.10–12, ~90 logic/perf fixes**
+  (2026-12-29; deployed to live HA, not released). Deps: three 0.188,
+  vite 8.4.6 (critical dev-server advisory), TypeScript 7.1.2 — no source
+  changes. HA child devices supported (area inheritance, battery siblings,
+  mmWave enumeration, Bermuda). Fixes worth remembering:
+  **Data loss** — a failed read of a shared or private plan could end with a
+  stale, blank or DIFFERENT plan saved over it; leaving the panel dropped the
+  last shared edit; clicking a floor republished the whole shared plan over
+  newer edits; a login page answering for `index.json` wiped other users'
+  shares. **3D** — opaque yard fill / ground plane / lawns / slabs buried
+  pools, sunken terraces and basement stairwells (now cut by `recessHoles`);
+  album art never appeared once the card had been drawn (GL texture resize);
+  beds, projector beams, camera cards and outdoor TV cards ignored elevation
+  or grade; a rig's dwell and the bed-cover timer were uncapped (doors and
+  sinks kept running, blankets took hours to clear); transit puppets walked
+  the wrong way. **2D** — alarm/thermostat/plug plates could not be pressed
+  without grabbing the wall behind them; locked items still wall-snapped on
+  release. **Import / integrations** — SH3D angles are radians; ≥5-point
+  Frigate calibration always read as degenerate; Open-Meteo nulls became 0
+  (0 km visibility = maximum fog); late replies re-enabled switched-off
+  feeds. **UI** — copied Kiosk links opened the editor in standalone mode;
+  "Token rejected" was never shown; ~25 dropdowns ignored undo.
+  Tests: all 206 page runs compared against a HEAD baseline. Known
+  pre-existing failures, unchanged: `view-persist` 6d, `privacy-mosaic`,
+  `model-toon` (needs an OBJ in the harness), `ai-test` (~1 in 9, random
+  goals, same rate at HEAD).
+  Left open: custom-object / vehicle recipes look mirrored left-right
+  between 2D and 3D; `floorContentBbox` omits cameras/plugs/alarms/pools, so
+  shrinking a floor can strand them; a long road crossing the property is
+  kept or dropped whole by its midpoint; `_makeGrassTextTexture` has no
+  width cap; erasing presence history during a plan-move remap can write
+  records back; text/colour inputs add one undo step per keystroke.
+
+- **Settings drawer closable on phones** (2026-10-23, commit 10f34c9,
   user-reported "unable to close the settings dialog on the mobile app").
   The drawer was `position:absolute` but nothing in Diorama was positioned
   above it, so in panel mode its containing block was HA's host — whose
@@ -482,7 +515,7 @@ instance.
   dropping the root's position:relative fails 6).
 
 - **Neighborhood property exclusion + surroundings ground plane**
-  (2026-10-22, uncommitted). Two user reports. (1) The OpenFreeMap overlay
+  (2026-10-22, v0.67.0). Two user reports. (1) The OpenFreeMap overlay
   drew OSM over the user's own plot (incl. their own house, from OSM):
   `NeighborhoodConfig.excludeProperty` (absent = ON) feeds the floor-union
   rect `0..max(w) × 0..max(d)` as `BuildOpts.propertyRect` — buildings
@@ -495,8 +528,7 @@ instance.
   `NEIGHBORHOOD PASS 123/123` (was 98), `GROUNDPLANE PASS 26/26` (new),
   NBHDRENDER 95/95, TERRAIN 126/126, LAYERS2D 113/113.
 - **Full review batch: upstream refresh, deps, CI, ~60 logic/perf fixes**
-  (2026-09-26; UNCOMMITTED in the working tree pending the user's review
-  — sits on top of the 19 unreleased commits past v0.66.1). Reviewed HA
+  (2026-09-26; shipped in v0.67.0). Reviewed HA
   2026.8.2–2026.9 and ESPHome 2026.8/9 (no LD2450 or entity-id impact;
   `handle_safe_area` RESOLVED — 2026.8.2 accepts it, still omitted from
   the README YAML because it breaks ≤2026.8.1; 2026.9's `updated`

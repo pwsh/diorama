@@ -99,6 +99,18 @@
       }
     })();
 
+    // ── 2b. Realistic magnitudes (px × 1e4 mm) with 5 and 6 points ───────────
+    // The un-normalized normal equations squared u·x ≈ 1e7 and reported EVERY
+    // such calibration as singular, so a 5th point killed a working camera.
+    (() => {
+      for (const n of [5, 6]) {
+        const pairs = pairsFrom(H, imgPts.slice(0, n)).map(p => ({ ...p, x: p.x * 20 + 9000, y: p.y * 20 + 14000 }));
+        const h = solveHomography(pairs);
+        ok(`${n}pt at floor scale: solves`, !!h, h ? 'ok' : 'null');
+        if (h) { const m = Math.max(...homographyResidualsMm(h, pairs)); ok(`${n}pt at floor scale: exact`, m < 1e-3, `max ${m.toExponential(2)} mm`); }
+      }
+    })();
+
     // ── 3. Degenerate: collinear image points → null ─────────────────────────
     (() => {
       const collinear = [

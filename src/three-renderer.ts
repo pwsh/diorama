@@ -58,7 +58,7 @@ import {
   type VehiclePackDef, type VehiclePacksConfig,
   type VehicleModelDef, type VehiclePrimitive,
 } from './vehicles.js';
-import type { Door, DoorKind, Window as WindowType, WindowCurtainStyle, EnvSensor, BleProxy, AlarmPanel, CalendarPanel, ThermostatFixture, SafetySensor, AlertBeacon, RobotFixture, CameraFixture, ProjectorFixture, ValveFixture, SprinklerZone, FlagpoleFixture, SolarPanel, PlugFixture, PresenceZone, InfoCard, ActionButton, ObjectRecipe, ActivityKind, Pool } from './types.js';
+import type { Door, DoorKind, Window as WindowType, WindowCurtainStyle, EnvSensor, BleProxy, AlarmPanel, CalendarPanel, ThermostatFixture, SafetySensor, AlertBeacon, RobotFixture, CameraFixture, ProjectorFixture, ValveFixture, SprinklerZone, FlagpoleFixture, SolarPanel, PlugFixture, PresenceZone, InfoCard, ActionButton, ObjectRecipe, ActivityKind, Pool, VoidArea } from './types.js';
 import { flagEntry } from './flags.js';
 
 // The subset of Planner.RobotState the renderer reads (structural — keeps the
@@ -108,7 +108,7 @@ interface RobotRig {
   progressGroup: THREE.Group;       // toggled visible on/off by source presence
   progressMats: THREE.MeshToonMaterial[]; // ordered fill segments (strip L→R / ring CW)
 }
-import { segCrossesSolidWall, isTableSeatKind, wallCutsForSegment, WINDOW_DEFAULTS, isBayWindowKind, windowSillMm, windowGlassHMm, bayProjectSign, bayPlan, closedWallLoops, wallSegmentInLoops, doorSpanCenter, wallKind, WALL_KINDS, furnitureLocalToWorld, furnitureWorldToLocal, pointInPolygon as pip, centroid, loopContaining, clampPointToLoop, resolveRoomForPoint, roomLabel, roomsByLoop, roomFloorLook, intersectLoopWithRect, clipVoidToLoop, polygonArea, heatmapColor, groundAreaSkirtBase, poolWaterColor, poolDepthMm, poolRaisedMm, poolHeaterState, poolPumpOn, poolLightOn, poolRimY, poolBasinFloorY, poolWaterSurfaceY, POOL_COPING_COLOR, POOL_HEAT_GLOW, type RoomTemp } from './geometry.js';
+import { segCrossesSolidWall, isTableSeatKind, wallCutsForSegment, WINDOW_DEFAULTS, isBayWindowKind, windowSillMm, windowGlassHMm, bayProjectSign, bayPlan, closedWallLoops, wallSegmentInLoops, doorSpanCenter, wallKind, WALL_KINDS, furnitureLocalToWorld, furnitureWorldToLocal, pointInPolygon as pip, centroid, loopContaining, clampPointToLoop, resolveRoomForPoint, roomLabel, roomsByLoop, roomFloorLook, intersectLoopWithRect, clipVoidToLoop, recessHoles, polygonArea, heatmapColor, groundAreaSkirtBase, poolWaterColor, poolDepthMm, poolRaisedMm, poolHeaterState, poolPumpOn, poolLightOn, poolRimY, poolBasinFloorY, poolWaterSurfaceY, POOL_COPING_COLOR, POOL_HEAT_GLOW, type RoomTemp } from './geometry.js';
 import { visibilityToFogDensity, moonPhaseFraction, uvBand, type WeatherNow } from './weather.js';
 // mmWave presence-history ramp + normalization. mmwave-history.ts is PURE and
 // zero-import (the avatars.ts / flights.ts shared-chunk family), so importing it
@@ -1358,6 +1358,10 @@ function sanitizeGroundLevelMm(v: number | null | undefined): number {
 // _openingBaseY). Mirrors canvas-interact's snapOpeningToWall reach, which is
 // what put the opening on the wall axis in the first place.
 const OPENING_HOST_MAX_MM = 500;
+
+// Ceilings (s) on the stand-still accumulators — above every threshold read off
+// them (≤ 2 s), low enough that their 3×-rate drain releases within ~2 s.
+const DWELL_CAP_S = 6, BED_DWELL_CAP_S = 6;
 
 // Furniture kinds that belong to the HOUSE rather than the ground under them:
 // pieces built INTO a wall plane (their elevation is measured off the wall, and
@@ -4805,7 +4809,9 @@ export class ThreeDRenderer {
     const req = this._frustumRangeMm;
     const cam = this._camera;
     if (req == null || !cam || !this._controls) return;
-    const camDist = cam.position.distanceTo(this._controls.target);
+    // `req` is measured from the scene ORIGIN, so a target panned away from it
+    // (free movement) must not hide how far the camera really is from the content.
+    const camDist = Math.max(cam.position.distanceTo(this._controls.target), cam.position.length());
     const want = Math.max(CAM_FAR_DEFAULT, Math.min(CAM_FAR_CEIL,
       camDist + CAM_FAR_REACH_FACTOR * req + CAM_FAR_MARGIN));
     if (!force && Math.abs(want - cam.far) / cam.far <= CAM_FAR_HYSTERESIS) return;
@@ -6011,7 +6017,8 @@ export class ThreeDRenderer {
   // Terrace TOPS are registered into _terrain in updateFloor (which owns that
   // array) so nav height survives _keyFloor rebuilds — this call is visuals only.
   updateGroundAreas(areas: GroundArea[], yardFill?: GroundKind, fw?: number, fd?: number, walls?: Wall[], glassHouse?: boolean,
-                    groundLevelMm?: number, groundPlane?: GroundKind | 'none'): void {
+                    groundLevelMm?: number, groundPlane?: GroundKind | 'none',
+                    dug?: { pools?: Pool[]; voidAreas?: VoidArea[]; stairs?: Furniture[]; voidDepthMm?: number }): void {
     if (!this._scene) return;
     // Surroundings level: the yard-fill underlay IS the surrounding grade, and
     // a user-drawn area whose CENTROID is outdoors is paint ON that grade — its
@@ -6038,6 +6045,50 @@ export class ThreeDRenderer {
         ? { transparent: true, opacity: glassHouse ? Math.min(waterOpacity, 0.45) : waterOpacity,
             ...(glassHouse ? { depthWrite: true } : {}) }
         : (glassHouse ? { transparent: true, opacity: 0.45, depthWrite: true } : {});
+
+    // Everything dug BELOW a ground sheet. The sheets (yardFill, the surroundings
+    // plane, each painted area) are opaque, so without a hole a pool's water
+    // (100 mm under its rim), a sunken terrace or a basement stairwell is simply
+    // buried. `y` = how low the recess goes; a sheet above it gets the hole.
+    const recesses: { y: number; poly: Vec2[] }[] = [];
+    for (const pl of dug?.pools ?? []) {
+      if (pl.hidden || pl.points.length < 3) continue;
+      const c = centroid(pl.points);
+      recesses.push({ y: poolBasinFloorY(pl) + this._itemGroundY(c.x, c.y) + 30, poly: pl.points });
+    }
+    for (const vd of dug?.voidAreas ?? []) {
+      if (!vd.hidden && vd.points.length >= 3) recesses.push({ y: 30 - (dug?.voidDepthMm ?? STORY_H_MM), poly: vd.points });
+    }
+    for (const fu of dug?.stairs ?? []) {
+      if (!isStairsKind(fu.kind) || !((fu.elevation ?? 0) < 0)) continue;
+      recesses.push({ y: (fu.elevation ?? 0) + 30, poly: [[-1, -1], [1, -1], [1, 1], [-1, 1]].map(([sx, sy]) => {
+        const lw = furnitureLocalToWorld(fu.rotation, sx * (fu.w / 2 - 3), sy * (fu.h / 2 - 3));
+        return { x: fu.x + lw.x, y: fu.y + lw.y };
+      }) });
+    }
+    // Skirt rake: how far a tier's base ring sits outside its top edge.
+    const skirtOutset = (a: GroundArea): number =>
+      a.kind === 'grass' || a.kind === 'mulch' || a.kind === 'sand'
+        ? Math.abs((a.elevationMm ?? 0) - groundAreaSkirtBase(a, areas)) * 1.5 : 0;
+    const outsetPt = (p: Vec2, ctr: Vec2, outset: number): Vec2 => {
+      if (outset === 0) return p;
+      const dx = p.x - ctr.x, dy = p.y - ctr.y, len = Math.hypot(dx, dy) || 1;
+      return { x: p.x + (dx / len) * outset, y: p.y + (dy / len) * outset };
+    };
+    for (const a of areas) {
+      if (a.hidden || a.points.length < 3 || !((a.elevationMm ?? 0) < 0)) continue;
+      const c = centroid(a.points), o = skirtOutset(a);
+      // The opening is the skirt's base ring: the bank climbs outward to it.
+      recesses.push({ y: (a.elevationMm ?? 0) + 4 + areaGY(c.x, c.y), poly: a.points.map(p => outsetPt(p, c, o)) });
+    }
+    const hfw0 = (fw ?? this._fw) / 2, hfd0 = (fd ?? this._fd) / 2;
+    const cutRecesses = (shape: THREE.Shape, outer: Vec2[], sheetY: number, taken?: Vec2[][]): void => {
+      const low = recesses.filter(rc => rc.y < sheetY).map(rc => rc.poly);
+      if (!low.length) return;
+      for (const h of recessHoles(outer, low, taken)) {
+        shape.holes.push(new THREE.Path(h.map(p => new THREE.Vector2(hfw0 - p.x, hfd0 - p.y))));
+      }
+    };
 
     // Yard fill: one underlay patch = floor rect minus closed wall loops (holes).
     // The holes exist so the fill never paints over the house slab — which is
@@ -6071,6 +6122,7 @@ export class ThreeDRenderer {
         hole.closePath();
         yShape.holes.push(hole);
       }
+      cutRecesses(yShape, [{ x: 0, y: 0 }, { x: fw, y: 0 }, { x: fw, y: fd }, { x: 0, y: fd }], 2 + gl, loops);
       const yfIsWater = yardFill === 'water';
       const yMesh = new THREE.Mesh(new THREE.ShapeGeometry(yShape), this._mat({
         color: hexToInt(yf.color), map: ytex, side: THREE.DoubleSide,
@@ -6112,6 +6164,8 @@ export class ThreeDRenderer {
         const hole = new THREE.Path();
         hole.moveTo(hfw, hfd); hole.lineTo(hfw, -hfd); hole.lineTo(-hfw, -hfd); hole.lineTo(-hfw, hfd); hole.closePath();
         gShape.holes.push(hole);
+      } else {
+        cutRecesses(gShape, [{ x: -R, y: -R }, { x: R, y: -R }, { x: R, y: R }, { x: -R, y: R }], gl - 20);
       }
       const gMesh = new THREE.Mesh(new THREE.ShapeGeometry(gShape), this._mat({
         color: hexToInt(gk.color), map: gtex, side: THREE.DoubleSide,
@@ -6157,6 +6211,7 @@ export class ThreeDRenderer {
         if (i === 0) shape.moveTo(w.x, -w.z); else shape.lineTo(w.x, -w.z);
       }
       shape.closePath();
+      cutRecesses(shape, a.points, topY);
       const mat = this._mat({
         color: hexToInt(kd.color), map: tex, side: THREE.DoubleSide,
         roughness: 0.95, metalness: 0,
@@ -6183,7 +6238,7 @@ export class ThreeDRenderer {
         // the top so an outdoor tier's skirt lands on the yardFill.
         const base = groundAreaSkirtBase(a, areas) + aGY;
         const angled = a.kind === 'grass' || a.kind === 'mulch' || a.kind === 'sand';
-        const outset = angled ? Math.abs(topY - 4 - base) * 1.5 : 0;
+        const outset = skirtOutset(a);
         const pos: number[] = [], uv: number[] = [];
         const n = a.points.length;
         let along = 0;
@@ -6191,12 +6246,7 @@ export class ThreeDRenderer {
           const p1 = a.points[i], p2 = a.points[(i + 1) % n];
           const edgeLen = Math.hypot(p2.x - p1.x, p2.y - p1.y);
           // Outward-offset (radial from centroid) base positions.
-          const off = (p: Vec2): Vec2 => {
-            if (outset === 0) return p;
-            const dx = p.x - ctr.x, dy = p.y - ctr.y, len = Math.hypot(dx, dy) || 1;
-            return { x: p.x + (dx / len) * outset, y: p.y + (dy / len) * outset };
-          };
-          const b1 = off(p1), b2 = off(p2);
+          const b1 = outsetPt(p1, ctr, outset), b2 = outsetPt(p2, ctr, outset);
           const T1 = this._w(p1.x, p1.y, topY), T2 = this._w(p2.x, p2.y, topY);
           const B1 = this._w(b1.x, b1.y, base + 4), B2 = this._w(b2.x, b2.y, base + 4);
           const u0 = along / 800, u1 = (along + edgeLen) / 800;
@@ -6231,8 +6281,8 @@ export class ThreeDRenderer {
     // Drop shimmer phase for owners that no longer exist. `yf` is retained
     // unconditionally — it is a single sentinel whose whole cost is one number,
     // and dropping it would restart the yard ripple every time the yardFill kind
-    // is toggled off and back on.
-    const liveWater = new Set<string>(['yf']);
+    // is toggled off and back on. `gp` (surroundings ground plane) likewise.
+    const liveWater = new Set<string>(['yf', 'gp']);
     for (const a of areas) if (a.kind === 'water') liveWater.add(a.id);
     for (const k of Object.keys(this._waterPhase)) if (!liveWater.has(k)) delete this._waterPhase[k];
   }
@@ -6965,6 +7015,15 @@ export class ThreeDRenderer {
     const voidPolys: Vec2[][] = (f.voidAreas ?? [])
       .filter(vd => !vd.hidden && vd.points.length >= 3)
       .map(vd => vd.points);
+    // Pool / spa basins dug below the slab (an indoor pool, or any pool on a
+    // floor with no wall loops) — the slab would otherwise cover the water.
+    // Hole only, no shaft: updatePools builds the basin.
+    // (Basins ride the ground layer: hidden basin → keep the slab whole.)
+    const poolCuts: Vec2[][] = (layers?.ground !== false ? f.pools ?? [] : []).filter(pl => {
+      if (pl.hidden || pl.points.length < 3) return false;
+      const c = centroid(pl.points);
+      return poolBasinFloorY(pl) + this._itemGroundY(c.x, c.y) < -30;
+    }).map(pl => pl.points);
     // World-space corners of a well rect, inset 3 mm so a clipped hole edge
     // never lands exactly coincident with a loop boundary (earcut degenerates
     // on coincident edges).
@@ -7100,6 +7159,9 @@ export class ThreeDRenderer {
         // kernel. clipVoidToLoop returns a contained void verbatim (exact at
         // any concavity, tolerant of vertices snapped onto the wall lines) and
         // only falls back for a straddler.
+        for (const h of recessHoles(loop, poolCuts, [...wellCuts.map(wellRectWorld), ...voidPolys])) {
+          shape.holes.push(scenePathFor(h));
+        }
         for (const vp of voidPolys) {
           const clipped = clipVoidToLoop(loop, vp);
           if (clipped && Math.abs(polygonArea(clipped)) >= MIN_HOLE_AREA) {
@@ -7115,7 +7177,7 @@ export class ThreeDRenderer {
         mesh.receiveShadow = true;
         this._floorGroup.add(mesh);
       }
-    } else if (wellCuts.length || voidPolys.length) {
+    } else if (wellCuts.length || voidPolys.length || poolCuts.length) {
       // Full-rectangle floor as a Shape so stairwells / voids can pierce it.
       if (floorTex) floorTex.repeat.set(1 / 800, 1 / 800);
       const shape = new THREE.Shape();
@@ -7137,6 +7199,9 @@ export class ThreeDRenderer {
       }
       // Same concave-safe clip as the per-loop path (here the "loop" is the
       // floor rect, so a contained void comes back verbatim).
+      for (const h of recessHoles(floorRect, poolCuts, [...wellCuts.map(wellRectWorld), ...voidPolys])) {
+        shape.holes.push(scenePathFor(h));
+      }
       for (const vp of voidPolys) {
         const clipped = clipVoidToLoop(floorRect, vp);
         if (clipped && Math.abs(polygonArea(clipped)) >= MIN_HOLE_AREA) {
@@ -7451,7 +7516,8 @@ export class ThreeDRenderer {
           // over a gate's gap (the extrusion below it was already notched), so
           // the hedge read as unbroken from any normal camera height.
           const { solids: hedgeRuns } = wallCutsForSegment(a, b, f.doors ?? [], f.windows ?? []);
-          for (const run of hedgeRuns) {
+          for (let ri = 0; ri < hedgeRuns.length; ri++) {
+            const run = hedgeRuns[ri];
             const rLen = run.t1 - run.t0;
             if (rLen < 60) continue;
             const crown = new THREE.Mesh(
@@ -7462,6 +7528,10 @@ export class ThreeDRenderer {
             crown.position.set(cp.x, cp.y, cp.z);
             crown.rotation.y = angle;
             crown.userData.outlineSkip = true;
+            // Fade with the run below it, or the crown is left floating opaque.
+            const mp = this._w((a.x + b.x) / 2, (a.y + b.y) / 2, 0);
+            this._tagCutawayWall(crown, mp.x, mp.z, -uy, -ux, this._cutawayWalls,
+                                 `w:${wall.id}:${i}:c${ri}`);
             group.add(crown);
           }
         }
@@ -7858,9 +7928,11 @@ export class ThreeDRenderer {
           if (!m.isMesh || m.userData?.outline) return;
           const mat = m.material as THREE.Material & { opacity?: number; transparent?: boolean };
           if (Array.isArray(m.material) || !mat) return;
-          if (glassHouse) { mat.transparent = true; mat.opacity = 0.35; }
           if (seenMats.has(mat)) return;   // one tag per material (uniform fade)
           seenMats.add(mat);
+          // AFTER the seen check: a later mesh sharing the material must not reset
+          // the carried cutaway opacity _tagCutawayWall just restored.
+          if (glassHouse) { mat.transparent = true; mat.opacity = 0.35; }
           // Radial normal (piece center dir) → the cutaway predicate treats the
           // stair block like an outward-facing wall between camera and center.
           m.userData.cutFloor = 0.12;      // don't fully vanish — 0.12 min
@@ -8071,7 +8143,7 @@ export class ThreeDRenderer {
         const c = this._w(fu.x, fu.y, 0);
         this._beds.push({
           id: fu.id, x: fu.x, y: fu.y, w: fu.w, h: fu.h, rotation: fu.rotation,
-          color: def.color, matressTop: def.ht * 1.05 + furnGY, cx: c.x, cz: c.z,
+          color: def.color, matressTop: def.ht * 1.05 + (fu.elevation ?? 0) + furnGY, cx: c.x, cz: c.z,
           // Two-person shared-covers effect. ABSENT resolves from the bed's lie
           // capacity: ON for a single-lane bed (twin/full — no room to lie side
           // by side, so the blanket is the only two-in-bed read), OFF for a
@@ -9607,6 +9679,7 @@ export class ThreeDRenderer {
     // run the pair over _doorGroup.
     this._disposeSpriteMaps(this._doorGroup);
     this._clearGroup(this._doorGroup);
+    this._curtains = [];   // _buildWindows is skipped when the last window is deleted
     if (doors && doors.length) this._buildDoors(doors, stateProvider);
     if (windows && windows.length) this._buildWindows(windows, stateProvider);
   }
@@ -14302,12 +14375,15 @@ export class ThreeDRenderer {
       // uses (bound screen center, else the heading throw), so the orientation
       // is always readable, projecting or not.
       const screen = pr.screenId ? furniture.find(x => x.id === pr.screenId) : null;
-      const aim = projectorAim(pr, screen ? { x: screen.x, y: screen.y, cy: screenCenterHeight(screen.kind) } : null);
+      const aim = projectorAim(pr, screen ? { x: screen.x, y: screen.y, cy: screenCenterHeight(screen.kind) + (screen.elevation ?? 0) } : null);
       const L = this._w(pr.x, pr.y, heightMm + projGY);   // lens ≈ mount
       // The screen carries ITS OWN grade (screenCenterHeight is slab-relative,
       // and an outdoor screen's furniture group is offset the same way), so
-      // resolve the aim end independently — the beam spans real geometry.
-      const T = this._w(aim.x, aim.y, aim.y3 + this._itemGroundY(aim.x, aim.y));
+      // resolve the aim end independently — the beam spans real geometry. A
+      // wall-mounted screen belongs to the house and never takes the grade.
+      const aimGY = screen && HOUSE_MOUNTED_FURNITURE_KINDS.has(screen.kind ?? '')
+        ? 0 : this._itemGroundY(aim.x, aim.y);
+      const T = this._w(aim.x, aim.y, aim.y3 + aimGY);
       // Scene yaw putting local −Z (the lens axis) on the plan aim direction.
       // The scene mirrors X, so derive it from the SCENE delta, not plan mm.
       const aimYaw = (Math.abs(T.x - L.x) < 1e-6 && Math.abs(T.z - L.z) < 1e-6)
@@ -14436,7 +14512,9 @@ export class ThreeDRenderer {
       }));
       const rec = { sprite, cv, tex };
       this._applyCameraAlertCard(rec, cam.label?.trim() || 'Camera', null);
-      const pos = this._w(cam.x, cam.y, cameraHeight(cam) + 700);
+      // Same grade offset as the camera body (updateCameras), or an outdoor card
+      // floats away from its camera.
+      const pos = this._w(cam.x, cam.y, cameraHeight(cam) + 700 + this._itemGroundY(cam.x, cam.y));
       sprite.position.set(pos.x, pos.y, pos.z);
       sprite.userData.outlineSkip = true;
       this._camAlertGroup.add(sprite);
@@ -14590,7 +14668,8 @@ export class ThreeDRenderer {
         flowMat.transparent = true;
         flowMat.opacity = 0.55;
         const flow = new THREE.Mesh(
-          new THREE.CylinderGeometry(R * 0.7, R * 0.7, VALVE_DEFAULTS.pipeLenMm, 12), flowMat);
+          // Wider than the opaque pipe (R) — a slimmer tube is buried inside it.
+          new THREE.CylinderGeometry(R * 1.12, R * 1.12, VALVE_DEFAULTS.pipeLenMm, 12), flowMat);
         flow.rotation.x = Math.PI / 2;
         flow.userData = { ...ud, part: 'flow', outlineSkip: true };
         grp.add(flow);
@@ -15734,7 +15813,7 @@ export class ThreeDRenderer {
       }));
       const rec = { sprite, cv, tex, picUrl: np.picture };
       this._applyNowPlayingCard(rec, np, null);
-      const topY = (fu.elevation ?? 0) + def.ht + 350;
+      const topY = (fu.elevation ?? 0) + def.ht + 350 + this._screenGradeY(fu);
       const pos = this._w(fu.x, fu.y, topY);
       sprite.position.set(pos.x, pos.y, pos.z);
       sprite.userData.outlineSkip = true;
@@ -15774,6 +15853,10 @@ export class ThreeDRenderer {
     const h = 96, pad = 20, art = img ? 72 : 0, gap = img ? 14 : 0;
     cv.width = Math.ceil(pad * 2 + art + gap + tw);
     cv.height = h;
+    // The art repaint WIDENS a canvas that was already uploaded, and three
+    // allocates immutable texture storage — free it so the next upload
+    // reallocates at the new size (a no-op before the first upload).
+    rec.tex.dispose();
     ctx.font = font;   // resize resets ctx state
     ctx.clearRect(0, 0, cv.width, cv.height);
     ctx.beginPath();
@@ -15800,6 +15883,12 @@ export class ThreeDRenderer {
     rec.tex.needsUpdate = true;
     const H = 300;
     rec.sprite.scale.set(H * (cv.width / cv.height), H, 1);
+  }
+
+  // Grade offset of the furniture group a now-playing card / screen plane sits
+  // on (they live outside _floorGroup) — updateFloor's furnGY rule.
+  private _screenGradeY(fu: Furniture): number {
+    return HOUSE_MOUNTED_FURNITURE_KINDS.has(fu.kind ?? '') ? 0 : this._itemGroundY(fu.x, fu.y);
   }
 
   // Build a flat screen-plane textured with news/weather content over a TV's
@@ -15850,7 +15939,8 @@ export class ThreeDRenderer {
       new THREE.MeshBasicMaterial({ map: tex, transparent: true, depthWrite: false, side: THREE.DoubleSide }));
     mesh.userData.textPlane = true;     // _disposeSpriteMaps frees the CanvasTexture
     mesh.userData.outlineSkip = true;
-    const base = this._w(fu.x, fu.y, (fu.elevation ?? 0) + localY);
+    const gradeY = this._screenGradeY(fu);
+    const base = this._w(fu.x, fu.y, (fu.elevation ?? 0) + localY + gradeY);
     mesh.position.set(base.x + off * Math.sin(rotRad), base.y, base.z - off * Math.cos(rotRad));
     mesh.rotation.y = -rotRad;
     this._nowPlayingGroup.add(mesh);
@@ -15860,7 +15950,7 @@ export class ThreeDRenderer {
     if (fu.kind === 'projector_screen_ceiling') {
       const casingH = 140;
       const cassY = scCy + panelH / 2 + casingH * 0.5;
-      const originW = this._w(fu.x, fu.y, (fu.elevation ?? 0) + cassY - casingH * 0.4);
+      const originW = this._w(fu.x, fu.y, (fu.elevation ?? 0) + cassY - casingH * 0.4 + gradeY);
       drop = { originY: originW.y, faceOffY: originW.y - base.y, baseScaleY: mesh.scale.y };
     }
     this._tvScreens[fu.id] = {
@@ -16101,7 +16191,7 @@ export class ThreeDRenderer {
           new THREE.CylinderGeometry(size * 0.18, size * 0.22, size * 0.5, 16),
           this._mat({ color: 0x33383f, metalness: 0.2, roughness: 0.6 }));
         ped.rotation.x = Math.PI / 2;   // stand it up under the tilted plate
-        ped.position.z = size * 0.25;
+        ped.position.z = -size * 0.25;  // local +Z is UP here — hang it BELOW the plate
         ped.userData = ud;
         grp.add(ped);
       }
@@ -16124,7 +16214,14 @@ export class ThreeDRenderer {
       cap.position.z = capBaseZ;
       cap.userData = { ...ud, outlineSkip: true };
       grp.add(cap);
-      if (!wall) grp.add(this._blobShadow(size * 0.5, size * 0.5));
+      if (!wall) {
+        // The group is already tilted face-up, so the decal lies in its own XY
+        // plane, at the pedestal foot (never under the floor).
+        const sh = this._blobShadow(size * 0.5, size * 0.5);
+        sh.rotation.x = 0;
+        sh.position.set(0, 0, Math.max(-size * 0.5, -actionButtonHeight(b)) + 8);
+        grp.add(sh);
+      }
       this._actionGroup.add(grp);
       this._actionRigs.push({ id: b.id, cap, capMat, capBaseZ, baseEmissive: running ? 0.9 : 0.35 });
     }
@@ -17851,8 +17948,8 @@ export class ThreeDRenderer {
     let ccx = 0, ccz = 0;
     for (const p of t.loopScene) { ccx += p.x; ccz += p.z; }
     ccx /= t.loopScene.length; ccz /= t.loopScene.length;
-    // Place a group at arc `s`, yawed so local −Z runs with the track and local
-    // +X points AWAY from the loop centre (the outside of the ring). `lat` is a
+    // Place a group at arc `s`, yawed so local Z runs along the track and local
+    // −X points AWAY from the loop centre (the outside of the ring). `lat` is a
     // lateral offset applied in that outward direction.
     const place = (s: number, lat = 0): THREE.Group => {
       const sp = this._sampleTrainLoop(t, s);
@@ -17861,14 +17958,13 @@ export class ThreeDRenderer {
       if (nx * (sp.x - ccx) + nz * (sp.z - ccz) < 0) { nx = -nx; nz = -nz; }
       const g = new THREE.Group();
       g.position.set(sp.x + nx * lat, t.baseY, sp.z + nz * lat);
-      // Same yaw law as _positionTrain (local −Z = travel), then local +X is the
-      // OUTWARD normal iff that flip above chose the right-hand side; when it
-      // chose the left, mirror the group so props authored "outward = +X" still
-      // face out. (A uniform −1 on X would flip winding; a π yaw would reverse
+      // Same yaw law as _positionTrain (local −Z = travel), offset by π when needed
+      // so that local −X always faces OUTWARD (away from the loop centre) and
+      // local +X faces the rails. (A uniform −1 on X would flip winding; a π yaw would reverse
       // the track direction, so the honest fix is to offset the yaw by π and
       // negate nothing — the props are all left/right symmetric about the rail.)
       const yaw = Math.atan2(-sp.tx, -sp.tz);
-      const rightX = -Math.cos(yaw), rightZ = Math.sin(yaw);   // local +X in scene
+      const rightX = -Math.cos(yaw), rightZ = Math.sin(yaw);   // local −X in scene
       g.rotation.y = (rightX * nx + rightZ * nz) >= 0 ? yaw : yaw + Math.PI;
       this._bgTextGroup.add(g);
       return g;
@@ -17990,7 +18086,9 @@ export class ThreeDRenderer {
         const sz = (110 + rnd() * 70) * vs;
         const crate = new THREE.Mesh(new THREE.BoxGeometry(sz, sz, sz),
                                      this._mat({ color: 0x7a5a2a }));
-        crate.position.set((330 + rnd() * 180) * vs, 130 * vs + sz / 2, (rnd() * 2 - 1) * 900 * vs);
+        // −X: `place` leaves local +X facing the RAILS, and +330…510 put the
+        // crates on the track, in the path of the cars.
+        crate.position.set(-(40 + rnd() * 160) * vs, 130 * vs + sz / 2, (rnd() * 2 - 1) * 900 * vs);
         crate.rotation.y = rnd() * Math.PI;
         g.add(crate);
       }
@@ -19063,6 +19161,9 @@ export class ThreeDRenderer {
     // display run away while never reversing it. Forward fixes are untouched,
     // as is any rig that is not reckoning (no gs/track, or its first fix).
     let fixLat = fp.lat, fixLon = fp.lon, trim = 1;
+    // Antimeridian: keep the fix on the reckoned longitude's side of the seam, or
+    // a crossing reads as ~360° "behind" and is thrown away.
+    if (fixLon - rig.lon > 180) fixLon -= 360; else if (fixLon - rig.lon < -180) fixLon += 360;
     const trkRad = fp.trackDeg != null ? fp.trackDeg * FLIGHT_DEG : rig.trackRad;
     const gsMs = fp.gsKt == null ? 0 : fp.gsKt * FLIGHT_NM_M / 3600;
     if (trkRad != null && gsMs > 0 && (rig.latPerS !== 0 || rig.lonPerS !== 0)) {
@@ -19227,6 +19328,7 @@ export class ThreeDRenderer {
   private _syncFlightSpeedViz(rig: FlightRig, fp: FlightPoint): void {
     if (!this._flightsSpeedViz) {
       if (rig.speedBand !== 0) this._clearFlightViz(rig);
+      rig.trailCount = 0;      // sampling stops — see _buildFlightViz
       return;
     }
     const prev = rig.speedBand === 0 ? null : rig.speedBand;
@@ -19257,6 +19359,9 @@ export class ThreeDRenderer {
     // Band 4 REPLACES the comet tail with a proper contrail; band 5 keeps it and
     // adds the burner + ghost multiples on top.
     if (band >= 4) this._buildFlightRibbon(rig, M);
+    // No trail object ⇒ the ring buffer stops being sampled. Drop the history, or
+    // the next trail-carrying band streaks back to wherever the hover began.
+    if (!rig.trailLine && !rig.ribbon) rig.trailCount = 0;
     if (band === 5) {
       this._buildFlightBurners(rig, M);
       this._buildFlightGhosts(rig, M);
@@ -20255,7 +20360,9 @@ export class ThreeDRenderer {
                           out: THREE.Vector3): THREE.Vector3 {
     const o = this._flightsOrigin;
     if (!o) return out.set(0, compressAltitudeMm(altFt, this._flightShellMm), 0);
-    const east = (lon - o.lon) * FLIGHT_DEG * Math.cos(o.lat * FLIGHT_DEG) * FLIGHT_EARTH_R_M;
+    let dLon = lon - o.lon;              // wrapped, as flightBearingDistance does
+    if (dLon > 180) dLon -= 360; else if (dLon < -180) dLon += 360;
+    const east = dLon * FLIGHT_DEG * Math.cos(o.lat * FLIGHT_DEG) * FLIGHT_EARTH_R_M;
     const north = (lat - o.lat) * FLIGHT_DEG * FLIGHT_EARTH_R_M;
     const len = Math.hypot(east, north);
     const distNm = len / FLIGHT_NM_M;
@@ -20682,8 +20789,11 @@ export class ThreeDRenderer {
           // Twins carry two discs; the helicopter's single entry is its main
           // rotor (about Y). Per-rig accumulator, never the absolute clock —
           // a fresh rig must not pop into another's phase.
+          // A borrowed skin owns its rotor axis (an AH64 with no category
+          // resolves to the narrowbody bucket).
+          const aboutY = rig.skin ? BG_CRAFTS[rig.skin].rotorY === true : rig.archetype === 'heli';
           for (const d of rig.props) {
-            if (rig.archetype === 'heli') d.rotation.y = rig.spin;
+            if (aboutY) d.rotation.y = rig.spin;
             else d.rotation.z = rig.spin;
           }
           if (rig.tailRotor) rig.tailRotor.rotation.x = (rig.spin * 1.6) % (Math.PI * 2);
@@ -20754,6 +20864,9 @@ export class ThreeDRenderer {
     }
     this._ensureIss();
     const prev = this._issFix;
+    // The SAME fix again (every aircraft poll re-sends it): keep dead reckoning,
+    // or the station snaps back to the old position several times per ISS poll.
+    if (prev && iss.tsMs === prev.tsMs && iss.lat === prev.lat && iss.lon === prev.lon) return;
     if (prev && iss.tsMs > prev.tsMs) {
       const dtS = (iss.tsMs - prev.tsMs) / 1000;
       let dLon = iss.lon - prev.lon;
@@ -21269,7 +21382,9 @@ export class ThreeDRenderer {
   // darkened copy; when it eases back to 0 the exact preset tint returns (no
   // applyScenePreset needed, so it never fights per-frame sun easing).
   private _setStormDark(on: boolean): void {
-    if (on && !this._stormDark) {
+    // A base still held means the last darkening is mid-ease: the live background
+    // is a darkened copy, and re-capturing it would compound.
+    if (on && !this._stormDark && !this._stormBaseBg) {
       const bg = this._scene?.background;
       if (bg instanceof THREE.Color) this._stormBaseBg = bg.clone();
     }
@@ -24171,7 +24286,7 @@ export class ThreeDRenderer {
     // Tier 2: prune the "already left via stairs" guard so a re-arrival later
     // (same BLE key) can build a rig again.
     for (const k of Object.keys(this._leftAt))
-      if (now - this._leftAt[k] > ThreeDRenderer.LEFT_HOLD_MS) delete this._leftAt[k];
+      if ((now - this._leftAt[k]) * 1000 > ThreeDRenderer.LEFT_HOLD_MS) delete this._leftAt[k];
     // Stale-chunk defense: a mixed-version module graph could call the old
     // 1-arg signature. Treat a missing context as no live entities.
     const entityOn = ctx?.entityOn ?? EMPTY_ENTITY_ON;
@@ -24451,7 +24566,9 @@ export class ThreeDRenderer {
       // visual blend can't feed back); the front-side gate reads the NAV position
       // (where the rig actually renders while walking).
       const rawSpeedMs = rawSpeedMms / 1000;
-      if (rawSpeedMs < 0.15) h.dwell += dt; else h.dwell = Math.max(0, h.dwell - dt * 3);
+      // Capped: it drains at 3×, so an uncapped ten-minute stand kept every
+      // "dwelling here" trigger (doors, sinks, seats) armed for minutes of walking.
+      if (rawSpeedMs < 0.15) h.dwell = Math.min(DWELL_CAP_S, h.dwell + dt); else h.dwell = Math.max(0, h.dwell - dt * 3);
       // Re-resolve the held spot from the LIVE array (furniture may have rebuilt);
       // if it's gone (piece deleted), drop the claim.
       if (h.sitSpotId) {
@@ -25403,6 +25520,8 @@ export class ThreeDRenderer {
           }
           continue;   // rig is fading / gone — skip the rest of its per-frame pose
         }
+      } else if (h.leaving) {
+        h.leaving = false; h.leaveT = 0;   // transit cancelled — the next one gets its full walk
       }
       if (h.respawnPhase === 1) {
         h.scale -= h.scale * Math.min(1, dt * 12);
@@ -26568,9 +26687,6 @@ export class ThreeDRenderer {
     const hiddenKeys = new Set<string>();
     const soloKeys = new Set<string>();
     for (const bed of this._beds) {
-      // Two-person covers disabled for this bed → no blanket lump; the occupants
-      // lie side by side instead (handled in the per-target lay-in-bed pass).
-      if (!bed.sharedCovers) continue;
       // Targets inside this bed's footprint (raw world coords) and how many are
       // settled (smoothed speed < 0.15 m/s).
       const inside: string[] = [];
@@ -26587,7 +26703,12 @@ export class ThreeDRenderer {
       // bubble resolver via h.dwell).
       if (inside.length === 1) soloKeys.add(inside[0]);
       const prev = this._bedDwell[bed.id] ?? 0;
-      const dwell = settled >= 2 ? prev + frameDt : Math.max(0, prev - frameDt * 3);
+      // Two-person covers disabled for this bed → it never engages; the occupants
+      // lie side by side instead (per-target lay-in-bed pass), and a lump that was
+      // up when the option was switched off eases away. Capped so a whole night of
+      // occupancy doesn't take hours to drain back under the release threshold.
+      const dwell = bed.sharedCovers && settled >= 2
+        ? Math.min(BED_DWELL_CAP_S, prev + frameDt) : Math.max(0, prev - frameDt * 3);
       this._bedDwell[bed.id] = dwell;
 
       let cover = this._bedCovers[bed.id];
@@ -26618,6 +26739,15 @@ export class ThreeDRenderer {
         (cover.mesh.material as THREE.Material).dispose();
         delete this._bedCovers[bed.id];
       }
+    }
+    // A bed deleted while its lump was up is no longer in the loop above.
+    for (const id in this._bedCovers) {
+      if (this._beds.some(b => b.id === id)) continue;
+      const c = this._bedCovers[id];
+      this._targetGroup.remove(c.grp);
+      c.mesh.geometry.dispose();
+      (c.mesh.material as THREE.Material).dispose();
+      delete this._bedCovers[id]; delete this._bedDwell[id];
     }
     this._bedState = { hiddenKeys, soloKeys };
   }
@@ -29388,10 +29518,12 @@ export class ThreeDRenderer {
     this.clearTransitPuppet();
     const rig = this._buildHumanoid(spec.colorInt, 'adult');
     this._transitGroup.add(rig.group);
-    // Run endpoints in WORLD mm: start behind the run, end at the run top,
+    // Run endpoints in WORLD mm: foot → top (top → foot when descending),
     // aligned to the stair's local +Y (rotation 0 = +Y world).
     const rr = spec.rotationDeg * Math.PI / 180;
-    const dxw = -Math.sin(rr) * spec.runLength, dyw = Math.cos(rr) * spec.runLength;
+    // Local +Y is the flight's HIGH end, so a descent walks it backwards.
+    const run = spec.yEnd < spec.yStart ? -spec.runLength : spec.runLength;
+    const dxw = Math.sin(rr) * run, dyw = Math.cos(rr) * run;
     const p0 = this._w(spec.x - dxw / 2, spec.y - dyw / 2, 0);
     const p1 = this._w(spec.x + dxw / 2, spec.y + dyw / 2, 0);
     // Facing: body-forward = scene −Z, so yaw = atan2(−vx, −vz) toward the run end.
@@ -29423,8 +29555,8 @@ export class ThreeDRenderer {
     const sw = Math.sin(rig.phase) * 0.5;
     if (rig.leftHip) rig.leftHip.rotation.x = sw;
     if (rig.rightHip) rig.rightHip.rotation.x = -sw;
-    if (rig.leftKnee) rig.leftKnee.rotation.x = Math.max(0, sw) * 0.9;
-    if (rig.rightKnee) rig.rightKnee.rotation.x = Math.max(0, -sw) * 0.9;
+    if (rig.leftKnee) rig.leftKnee.rotation.x = -Math.max(0, sw) * 0.9;   // knees flex NEGATIVE
+    if (rig.rightKnee) rig.rightKnee.rotation.x = -Math.max(0, -sw) * 0.9;
     rig.leftShoulder.rotation.x = -sw * 0.6; rig.rightShoulder.rotation.x = sw * 0.6;
     if (tp.t >= tp.dur) this.clearTransitPuppet();
   }

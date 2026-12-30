@@ -1693,7 +1693,7 @@ function drawWallDimensions(ctx: CanvasRenderingContext2D, p: Planner, view: Vie
     for (const w of f.walls)
       for (let i = 0; i < w.points.length - 1; i++) segs.push({ a: w.points[i], b: w.points[i + 1] });
   } else if (mode === 'outside') {
-    segs = outerWallSegments(f.walls).filter(s => s.exterior).map(s => ({ a: s.a, b: s.b }));
+    segs = outerWallSegments(f.walls, loops).filter(s => s.exterior).map(s => ({ a: s.a, b: s.b }));
   } else { // custom
     for (const w of f.walls) {
       if (!w.dimension) continue;
@@ -2285,7 +2285,7 @@ function drawSafetySensors(ctx: CanvasRenderingContext2D, p: Planner, view: View
     const c = mmToPx(view, s.x, s.y);
     const kind: import('./types.js').SafetyKind =
       s.kind === 'co' ? 'co' : s.kind === 'gas' ? 'gas' : s.kind === 'leak' ? 'leak'
-      : s.kind === 'siren' ? 'siren' : 'smoke';
+      : s.kind === 'siren' ? 'siren' : s.kind === 'glass_break' ? 'glass_break' : 'smoke';
     const col = safetyColor(kind);
     const st = p.effectiveState(s);
     const alarming = st?.state === 'on';
@@ -3540,8 +3540,11 @@ function drawCameraAlertCard(
   let drew = false;
   if (typeof pic === 'string' && pic) {
     const bucket = Math.floor(Date.now() / 3000);
-    const url = p.haBaseUrl + pic + (pic.includes('?') ? '&' : '?') + '_cb=' + bucket;
-    const img = camSnapshot(url);
+    const base = p.haBaseUrl + pic + (pic.includes('?') ? '&' : '?') + '_cb=';
+    // While this bucket's frame loads keep showing the previous one — else the card
+    // blinks back to the ALERT text every 3 s.
+    const prev = _camSnapCache.get(base + (bucket - 1));
+    const img = camSnapshot(base + bucket) ?? (prev?.complete && prev.naturalWidth > 0 ? prev : null);
     if (img) {
       try {
         ctx.save();
@@ -3767,11 +3770,14 @@ function drawPools(ctx: CanvasRenderingContext2D, p: Planner, view: View): void 
     const water = poolWaterColor(pl);
     const pts = pl.points.map(v => mmToPx(view, v.x, v.y));
     // Water fill.
+    const trace = () => {
+      ctx.beginPath();
+      ctx.moveTo(pts[0].x, pts[0].y);
+      for (let i = 1; i < pts.length; i++) ctx.lineTo(pts[i].x, pts[i].y);
+      ctx.closePath();
+    };
     ctx.save();
-    ctx.beginPath();
-    ctx.moveTo(pts[0].x, pts[0].y);
-    for (let i = 1; i < pts.length; i++) ctx.lineTo(pts[i].x, pts[i].y);
-    ctx.closePath();
+    trace();
     ctx.fillStyle = hexToRgba(water, 0.7);
     ctx.fill();
     // Pump-on ripple: moving light highlight bands clipped to the water.
@@ -3793,6 +3799,7 @@ function drawPools(ctx: CanvasRenderingContext2D, p: Planner, view: View): void 
     if (hs !== 'off') {
       const base = hs === 'heating' ? 0.22 : 0.1;
       const a = base + (hs === 'heating' ? 0.12 * (0.5 + 0.5 * Math.sin(now / 500)) : 0);
+      trace();   // the ripple strokes replaced the current path (restore() doesn't bring it back)
       ctx.fillStyle = hexToRgba('#ff8a4c', a);
       ctx.fill();
     }
@@ -4432,6 +4439,8 @@ function floorPatternTile(ctx: CanvasRenderingContext2D,
       pat = ctx.createPattern(c, 'repeat');
     }
   } catch (_) { pat = null; }   // never let a texture break the frame
+  // A live colour-picker drag mints a 256 px tile per colour — keep the cache bounded.
+  if (_floorPatCache.size >= 64) _floorPatCache.clear();
   _floorPatCache.set(key, pat);
   return pat;
 }
@@ -4870,6 +4879,7 @@ function drawNeighborhood(ctx: CanvasRenderingContext2D, p: Planner, view: View)
     }
     // Buildings: faint fill + thin outline.
     const bCol = cfg?.colorBuildings ?? '#9aa2ab';
+    const bFill = hexToRgba(bCol, 0.10), bStroke = hexToRgba(bCol, 0.45);   // once, not per building
     ctx.lineWidth = 1 * dpr;
     for (const b of data.buildings) {
       if (b.points.length < 3) continue;
@@ -4878,14 +4888,14 @@ function drawNeighborhood(ctx: CanvasRenderingContext2D, p: Planner, view: View)
       ctx.moveTo(a.x, a.y);
       for (let i = 1; i < b.points.length; i++) { const pt = mmToPx(view, b.points[i].x, b.points[i].y); ctx.lineTo(pt.x, pt.y); }
       ctx.closePath();
-      ctx.fillStyle = hexToRgba(bCol, 0.10); ctx.fill();
-      ctx.strokeStyle = hexToRgba(bCol, 0.45); ctx.stroke();
+      ctx.fillStyle = bFill; ctx.fill();
+      ctx.strokeStyle = bStroke; ctx.stroke();
     }
     // Roads: thin grey centerlines, width scaled to the real mm (px-clamped).
     const rCol = cfg?.colorRoads ?? '#6b7078';
+    ctx.strokeStyle = hexToRgba(rCol, 0.5);
     for (const road of data.roads) {
       if (road.points.length < 2) continue;
-      ctx.strokeStyle = hexToRgba(rCol, 0.5);
       ctx.lineWidth = Math.max(1 * dpr, Math.min(10 * dpr, road.widthMm * view.scale));
       ctx.beginPath();
       const a = mmToPx(view, road.points[0].x, road.points[0].y);
@@ -5355,7 +5365,7 @@ function drawWindows(ctx: CanvasRenderingContext2D, p: Planner, view: View): voi
   const loopsForBay = () => (bayLoops ??= floorLoops(f));
   for (const w of f.windows) {
     const st = p.effectiveState(w);
-    const isOpen = st?.state === 'on';
+    const isOpen = doorOpenFraction(st) > 0.02;   // same resolver as doors + the 3D sashes
     const unavail = st && (st.state === 'unavailable' || st.state === 'unknown');
     // Window.frameColor repaints the NEUTRAL closed stroke only — same rule as
     // doors: state colours (open green / unavailable red) always win in 2D.

@@ -100,7 +100,12 @@ export class DioramaCard extends LitElement {
     this.style.display = 'block';
     this.style.height = '100%';
     noteCardMounted();
-    if (this._planner) this._planner.addEventListener('config', this._onCfg);
+    if (this._planner) {
+      this._planner.addEventListener('config', this._onCfg);
+      // disconnectedCallback cancelled the floor/layers template (maybe before the
+      // store had loaded) and another card may have re-aimed the shared planner.
+      if (!this._disposeTpl) this._applyConfig();
+    }
     this._ro = new ResizeObserver(entries => {
       const w = entries[0]?.contentRect?.width ?? this.clientWidth;
       const next = w > 0 && w < AUTO_COMPACT_PX;

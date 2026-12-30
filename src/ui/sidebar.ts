@@ -303,6 +303,8 @@ export class Sidebar extends LitElement {
   // (pointer release / keyboard step) calls planner.save(). The bg-image opacity
   // slider's preview/commit idiom, generalized.
   private _rangePreview(mut: () => void): void { mut(); this.planner.emitConfig(); }
+  // save() alone emits nothing, so the topbar's Undo button would stay stale.
+  private _rangeCommit(): void { this.planner.save(); this.planner.emitConfig(); }
 
   private _persistCollapsed(): void {
     try { localStorage.setItem('diorama:sidebar:collapsed', JSON.stringify([...this._collapsed])); }
@@ -1343,7 +1345,7 @@ export class Sidebar extends LitElement {
                  @input=${(e: Event) => this._rangePreview(() => {
                    m.intensity = parseFloat((e.target as HTMLInputElement).value) || 0;
                  })}
-                 @change=${() => this.planner.save()}>
+                 @change=${() => this._rangeCommit()}>
           <span style="font-size:10px;color:var(--text-dim);margin-left:4px;min-width:28px;text-align:right">
             ${motionIntensity(m).toFixed(2)}
           </span>
@@ -1477,13 +1479,13 @@ export class Sidebar extends LitElement {
                  @input=${(e: Event) => this._rangePreview(() => {
                    en.scale = parseFloat((e.target as HTMLInputElement).value) || 1;
                  })}
-                 @change=${() => this.planner.save()}>
+                 @change=${() => this._rangeCommit()}>
           <span style="font-size:10px;color:var(--text-dim);margin-left:4px;min-width:28px;text-align:right">
             ${envScale(en).toFixed(1)}×
           </span>
         </div>
         <div class="row"><label>Kind</label>
-          <select @change=${(e: Event) => upd(() => {
+          <select .value=${en.kind ?? 'auto'} @change=${(e: Event) => upd(() => {
                     const v = (e.target as HTMLSelectElement).value;
                     en.kind = v === 'auto' ? undefined : v as EnvKind;
                   })}>
@@ -1595,7 +1597,7 @@ export class Sidebar extends LitElement {
     return html`
       ${rules.map((r, i) => html`
         <div style="display:flex;gap:3px;align-items:center;margin-bottom:3px">
-          <select style="font-size:10px" @change=${(e: Event) => upd(() => { r.op = (e.target as HTMLSelectElement).value as RuleOp; })}>
+          <select .value=${r.op} style="font-size:10px" @change=${(e: Event) => upd(() => { r.op = (e.target as HTMLSelectElement).value as RuleOp; })}>
             ${OPS.map(o => html`<option value=${o.v} ?selected=${r.op === o.v}>${o.label}</option>`)}
           </select>
           <input style="width:52px;font-size:10px" .value=${String(r.value)}
@@ -1615,6 +1617,7 @@ export class Sidebar extends LitElement {
     `;
   }
 
+  private _mapDraft: { id: string; text: string } | null = null;
   private _infoCardEditor(ic: InfoCard) {
     const p = this.planner;
     const st = ic.entity_id && p.hass?.states ? p.hass.states[ic.entity_id] : null;
@@ -1622,7 +1625,19 @@ export class Sidebar extends LitElement {
     const mode = ic.displayMode ?? 'entity';
     const fmt = () => (ic.format ??= {});
     const rules = ic.rules ?? [];
-    const mappingText = Object.entries(ic.format?.mapping ?? {}).map(([k, v]) => `${k}=${v}`).join('\n');
+    const parseMap = (text: string): Record<string, string> | undefined => {
+      const map: Record<string, string> = {};
+      for (const ln of text.split('\n')) { const i = ln.indexOf('='); if (i > 0) map[ln.slice(0, i).trim()] = ln.slice(i + 1).trim(); }
+      return Object.keys(map).length ? map : undefined;
+    };
+    // While the typed text still parses to the stored mapping, show it verbatim:
+    // JS orders integer keys first, so regenerating the text mid-typing ("1=Low"
+    // then "0=") swapped the lines and sent the caret to the end.
+    const draft = this._mapDraft;
+    const mappingText = draft?.id === ic.id
+      && JSON.stringify(parseMap(draft.text)) === JSON.stringify(ic.format?.mapping)
+      ? draft.text
+      : Object.entries(ic.format?.mapping ?? {}).map(([k, v]) => `${k}=${v}`).join('\n');
     return html`
       <div style="background:rgba(0,0,0,0.25);border-radius:4px;padding:6px;margin:4px 0">
         <div class="row"><label>Label</label>
@@ -1630,14 +1645,14 @@ export class Sidebar extends LitElement {
                  @input=${(e: Event) => upd(() => { ic.label = (e.target as HTMLInputElement).value; })}>
         </div>
         <div class="row"><label>Mode</label>
-          <select @change=${(e: Event) => upd(() => {
+          <select .value=${mode} @change=${(e: Event) => upd(() => {
                     ic.displayMode = (e.target as HTMLSelectElement).value as InfoCardDisplayMode; })}>
             ${(['entity', 'clock', 'date', 'clock_date'] as InfoCardDisplayMode[]).map(m => html`
               <option value=${m} ?selected=${mode === m}>${m}</option>`)}
           </select>
         </div>
         <div class="row"><label>Mount</label>
-          <select @change=${(e: Event) => upd(() => {
+          <select .value=${infoCardMount(ic)} @change=${(e: Event) => upd(() => {
                     ic.mount = (e.target as HTMLSelectElement).value as InfoCardMount; })}>
             ${(['wall', 'surface', 'floor'] as InfoCardMount[]).map(m => html`
               <option value=${m} ?selected=${infoCardMount(ic) === m}>${m}</option>`)}
@@ -1668,7 +1683,7 @@ export class Sidebar extends LitElement {
           <input type="range" min=${INFO_CARD_SCALE_MIN} max=${INFO_CARD_SCALE_MAX} step="0.1"
                  .value=${String(infoCardScale(ic))} style="flex:1"
                  @input=${(e: Event) => this._rangePreview(() => { ic.fontScale = parseFloat((e.target as HTMLInputElement).value) || 1; })}
-                 @change=${() => this.planner.save()}>
+                 @change=${() => this._rangeCommit()}>
           <span style="font-size:10px;color:var(--text-dim);margin-left:4px;min-width:28px;text-align:right">
             ${infoCardScale(ic).toFixed(1)}×</span>
         </div>
@@ -1720,21 +1735,20 @@ export class Sidebar extends LitElement {
           <textarea rows="2" style="width:100%;font-size:11px;box-sizing:border-box"
                     .value=${mappingText}
                     @input=${(e: Event) => upd(() => {
-                      const lines = (e.target as HTMLTextAreaElement).value.split('\n');
-                      const map: Record<string, string> = {};
-                      for (const ln of lines) { const i = ln.indexOf('='); if (i > 0) map[ln.slice(0, i).trim()] = ln.slice(i + 1).trim(); }
-                      fmt().mapping = Object.keys(map).length ? map : undefined; })}></textarea>
+                      const text = (e.target as HTMLTextAreaElement).value;
+                      this._mapDraft = { id: ic.id, text };
+                      fmt().mapping = parseMap(text); })}></textarea>
 
           <div style="border-top:1px solid var(--border);margin:6px 0 4px;padding-top:4px;font-size:10px;color:var(--text-dim)">Value → color rules (first match wins)</div>
           ${this._ruleRows(rules, next => { ic.rules = next; })}
         ` : html`
           <div class="row"><label>Time format</label>
-            <select @change=${(e: Event) => upd(() => { ic.clockFormat = (e.target as HTMLSelectElement).value; })}>
+            <select .value=${ic.clockFormat ?? '12h'} @change=${(e: Event) => upd(() => { ic.clockFormat = (e.target as HTMLSelectElement).value; })}>
               ${Object.keys(CLOCK_PRESETS).map(k => html`<option value=${k} ?selected=${(ic.clockFormat ?? '12h') === k}>${k}</option>`)}
             </select>
           </div>
           <div class="row"><label>Date format</label>
-            <select @change=${(e: Event) => upd(() => { ic.dateFormat = (e.target as HTMLSelectElement).value; })}>
+            <select .value=${ic.dateFormat ?? 'medium'} @change=${(e: Event) => upd(() => { ic.dateFormat = (e.target as HTMLSelectElement).value; })}>
               ${Object.keys(DATE_PRESETS).map(k => html`<option value=${k} ?selected=${(ic.dateFormat ?? 'medium') === k}>${k}</option>`)}
             </select>
           </div>
@@ -1834,7 +1848,7 @@ export class Sidebar extends LitElement {
                  @input=${(e: Event) => upd(() => { b.label = (e.target as HTMLInputElement).value; })}>
         </div>
         <div class="row"><label>Action</label>
-          <select @change=${(e: Event) => upd(() => { b.actionKind = (e.target as HTMLSelectElement).value as ActionKind; })}>
+          <select .value=${kind} @change=${(e: Event) => upd(() => { b.actionKind = (e.target as HTMLSelectElement).value as ActionKind; })}>
             ${KINDS.map(k => html`<option value=${k.v} ?selected=${kind === k.v}>${k.label}</option>`)}
           </select>
         </div>
@@ -2477,7 +2491,7 @@ export class Sidebar extends LitElement {
                     if (v === '') s.tone = null; else s.tone = v;
                   })}>
             <option value="">— device default —</option>
-            ${tones.map(t => html`<option value=${t.value}>${t.label}</option>`)}
+            ${tones.map(t => html`<option value=${t.value} ?selected=${String(s.tone) === String(t.value)}>${t.label}</option>`)}
           </select>
         </div>` : nothing}
       ${hasVol ? html`
@@ -2485,7 +2499,7 @@ export class Sidebar extends LitElement {
           <input type="range" min="0" max="1" step="0.05"
                  .value=${String(s.volume ?? 1)}
                  @input=${(e: Event) => this._rangePreview(() => { s.volume = parseFloat((e.target as HTMLInputElement).value); })}
-                 @change=${() => this.planner.save()}>
+                 @change=${() => this._rangeCommit()}>
           <span style="font-size:11px;color:var(--text-dim);min-width:30px;text-align:right">
             ${Math.round((s.volume ?? 1) * 100)}%</span>
         </div>` : nothing}
@@ -3114,6 +3128,7 @@ export class Sidebar extends LitElement {
           <div style="margin-top:6px;position:relative">
             <img src=${p.haBaseUrl + pic + (pic.includes('?') ? '&' : '?') + '_cb=' + this._camSnapCb}
                  style="width:100%;border-radius:4px;display:block;background:#000"
+                 @load=${(e: Event) => { (e.target as HTMLImageElement).style.display = 'block'; }}
                  @error=${(e: Event) => { (e.target as HTMLImageElement).style.display = 'none'; }}>
             <button class="btn" style="position:absolute;top:4px;right:4px;font-size:10px;padding:2px 6px"
                     title="Refresh snapshot"
@@ -3206,6 +3221,7 @@ export class Sidebar extends LitElement {
                  @load=${(e: Event) => {
                    // Default the detect resolution to the snapshot's natural size.
                    const img = e.target as HTMLImageElement;
+                   img.style.display = 'block';   // undo an earlier @error hide
                    if (!c.camCalib?.detectW && img.naturalWidth) {
                      this._ensureCalib(c).detectW = img.naturalWidth;
                      this._ensureCalib(c).detectH = img.naturalHeight;
@@ -3636,7 +3652,7 @@ export class Sidebar extends LitElement {
                  })}>
         </div>
         <label class="row" style="cursor:pointer">
-          <input type="checkbox" ?checked=${!!fp.halfMast} ?disabled=${!!fp.entityId}
+          <input type="checkbox" .checked=${!!fp.halfMast} ?disabled=${!!fp.entityId}
                  @change=${(e: Event) => upd(() => { fp.halfMast = (e.target as HTMLInputElement).checked; })}>
           <span>Half-mast${fp.entityId ? ' (entity overrides)' : ''}</span>
         </label>
@@ -4126,7 +4142,7 @@ export class Sidebar extends LitElement {
     return html`
       <div style="background:rgba(0,0,0,0.25);border-radius:4px;padding:6px;margin:4px 0">
         <div class="row"><label>Kind</label>
-          <select @change=${(e: Event) => upd(() => { g.kind = (e.target as HTMLSelectElement).value as GroundKind; })}>
+          <select .value=${g.kind} @change=${(e: Event) => upd(() => { g.kind = (e.target as HTMLSelectElement).value as GroundKind; })}>
             ${(Object.keys(GROUND_KINDS) as GroundKind[]).map(k => html`
               <option value=${k} ?selected=${g.kind === k}>${GROUND_KINDS[k].label}</option>`)}
           </select>
@@ -4264,7 +4280,7 @@ export class Sidebar extends LitElement {
     return html`
       <div style="background:rgba(0,0,0,0.25);border-radius:4px;padding:6px;margin:4px 0">
         <div class="row"><label>Kind</label>
-          <select @change=${(e: Event) => upd(() => { pl.kind = (e.target as HTMLSelectElement).value as 'pool' | 'spa'; })}>
+          <select .value=${pl.kind} @change=${(e: Event) => upd(() => { pl.kind = (e.target as HTMLSelectElement).value as 'pool' | 'spa'; })}>
             <option value="pool" ?selected=${pl.kind === 'pool'}>Pool</option>
             <option value="spa" ?selected=${pl.kind === 'spa'}>Spa</option>
           </select>
@@ -4504,7 +4520,7 @@ export class Sidebar extends LitElement {
                  @input=${(e: Event) => upd(x => { x.name = (e.target as HTMLInputElement).value; })}>
         </div>
         <div class="row"><label>Avatar</label>
-          <select @change=${(e: Event) => upd(x => {
+          <select .value=${pe.avatarKind ?? ''} @change=${(e: Event) => upd(x => {
                     const v = (e.target as HTMLSelectElement).value;
                     x.avatarKind = v ? v as AvatarKind : undefined;
                   })}>
@@ -4760,8 +4776,8 @@ export class Sidebar extends LitElement {
     const f = p.floor();
     const rooms = f.rooms ?? [];
     const placing = p.placingRoomId;
-    // Resolve wall loops once to flag anchors that fall outside every room.
-    const loops = rooms.length ? closedWallLoops(f.walls ?? []) : [];
+    // Wall loops (this render pass's shared trace) flag anchors outside every room.
+    const loops = this._roomGroupsCtx().loops;
     const upd = (mut: () => void) => { mut(); p.save(); p.emitConfig(); };
     const areas = p.haAreas();
     return this._section('rooms', 'Rooms', () => html`
@@ -5307,7 +5323,7 @@ export class Sidebar extends LitElement {
       ${hasLock ? html`
         <div class="row" style="margin-top:4px">
           <label title="Display only = the padlock/deadbolt shows live state but never locks/unlocks on tap (a shed padlock, a read-by-policy unit — safe against a stray kiosk tap)">Lock control</label>
-          <select style="flex:1;font-size:11px"
+          <select .value=${displayOnly ? 'display' : 'full'} style="flex:1;font-size:11px"
                   @change=${(e: Event) => upd(() => { d.lockControl = (e.target as HTMLSelectElement).value === 'display' ? 'display' : 'full'; })}>
             <option value="full" ?selected=${!displayOnly}>Full control</option>
             <option value="display" ?selected=${displayOnly}>Display only</option>
@@ -5368,7 +5384,7 @@ export class Sidebar extends LitElement {
                  @change=${(e: Event) => upd(() => { d.y = parseFloat((e.target as HTMLInputElement).value) || 0; })}>
         </div>
         <div class="row"><label>Kind</label>
-          <select @change=${(e: Event) => upd(() => {
+          <select .value=${d.kind ?? 'swing'} @change=${(e: Event) => upd(() => {
                     const k = (e.target as HTMLSelectElement).value as DoorKind;
                     d.kind = k;
                     // Bump a still-default 800 mm opening to the kind's own span
@@ -5387,7 +5403,7 @@ export class Sidebar extends LitElement {
         </div>
         ${d.kind !== 'garage' ? nothing : html`
         <div class="row"><label>Style</label>
-          <select @change=${(e: Event) => upd(() => {
+          <select .value=${d.garageStyle ?? 'sectional'} @change=${(e: Event) => upd(() => {
                     const s = (e.target as HTMLSelectElement).value as GarageStyle;
                     // 'sectional' is the canonical ABSENT default — never write it,
                     // so an untouched garage door stays byte-identical in the store.
@@ -5638,7 +5654,7 @@ export class Sidebar extends LitElement {
                  })}>
         </div>
         <div class="row"><label>Type</label>
-          <select @change=${(e: Event) => upd(() => {
+          <select .value=${w.kind ?? 'single'} @change=${(e: Event) => upd(() => {
                     const k = (e.target as HTMLSelectElement).value as WindowKind;
                     // Switching to/from a bay bumps a still-default width to the
                     // new kind's default (the door Kind dropdown's idiom).
@@ -5705,7 +5721,7 @@ export class Sidebar extends LitElement {
     return html`
       <div style="background:rgba(0,0,0,0.18);border-radius:4px;padding:5px;margin-top:6px">
         <div class="row"><label title="Interior fabric over the glass">Curtain</label>
-          <select @change=${(e: Event) => upd(() => {
+          <select .value=${style} @change=${(e: Event) => upd(() => {
                     const v = (e.target as HTMLSelectElement).value;
                     if (v === 'none') { w.curtain = undefined; return; }
                     w.curtain = { ...(w.curtain ?? {}), style: v as WindowCurtainStyle };
@@ -5718,7 +5734,7 @@ export class Sidebar extends LitElement {
         </div>
         ${c && c.style === 'vertical' ? html`
           <div class="row"><label>Side</label>
-            <select @change=${(e: Event) => upd(() => {
+            <select .value=${c.side ?? 'right'} @change=${(e: Event) => upd(() => {
                       w.curtain = { ...c, side: (e.target as HTMLSelectElement).value as 'left' | 'right' };
                     })}>
               <option value="right" ?selected=${(c.side ?? 'right') === 'right'}>Right</option>
@@ -5752,7 +5768,7 @@ export class Sidebar extends LitElement {
                      @input=${(e: Event) => this._rangePreview(() => {
                        w.curtainPos = Math.max(0, Math.min(100, parseFloat((e.target as HTMLInputElement).value) || 0));
                      })}
-                 @change=${() => this.planner.save()}>
+                 @change=${() => this._rangeCommit()}>
               <span style="font-size:11px;color:var(--text-dim);min-width:32px;text-align:right">${Math.round(w.curtainPos ?? 0)}%</span>
             </div>` : nothing}
         ` : nothing}
@@ -7292,7 +7308,9 @@ export class Sidebar extends LitElement {
         <div class="row"><label>HA Device</label>
           <!-- Use .value (property) not ?selected (attribute) so a freshly-
                dropped sensor with deviceSlug=null reliably resets to the
-               "— unbound —" option even when Lit reuses the prior <select>. -->
+               "— unbound —" option even when Lit reuses the prior <select>.
+               The options ALSO carry ?selected: on the first render .value is
+               written before they exist, so a bound sensor read as unbound. -->
           <select .value=${s.deviceSlug || ''}
                   @change=${(e: Event) => {
                     // bindSensor runs discovery + zone/object sync immediately
@@ -7301,7 +7319,7 @@ export class Sidebar extends LitElement {
                   }}>
             <option value="">— unbound —</option>
             ${devices.map(d => html`
-              <option value=${d}>
+              <option value=${d} ?selected=${s.deviceSlug === d}>
                 ${d.replace(/_/g, ' ').replace(/\b\w/g, c => c.toUpperCase())}
               </option>
             `)}
@@ -7567,8 +7585,11 @@ export class Sidebar extends LitElement {
         <div class="sensor-cfg-row">
           <label>${label}</label>
           <input type="number" min=${min} max=${max} step=${step} .value=${String(cur)} data-model=${String(cur)}
-                 @change=${(e: Event) => p.hass?.callService('number', 'set_value',
-                   { entity_id: entityId, value: parseFloat((e.target as HTMLInputElement).value) || 0 })}>
+                 @change=${(e: Event) => {
+                   const value = parseFloat((e.target as HTMLInputElement).value);
+                   if (!isFinite(value)) return;   // blank → num-commit restores the field; never send 0
+                   void p.hass?.callService('number', 'set_value', { entity_id: entityId, value });
+                 }}>
           ${unit ? html`<span style="color:var(--text-dim);font-size:10px;margin-left:2px">${unit}</span>` : nothing}
         </div>
       `;
@@ -8180,6 +8201,17 @@ export class Sidebar extends LitElement {
   // fields. Apply validates ranges, sets lat/lon + sampledAt, and CLEARS the
   // sampling metadata (accuracy/sampleCount) — those describe a sampling run
   // that didn't happen, so the fit-quality readout stays honest.
+  // A half-typed number ("-") reads as value '' + badInput. Storing that '' would
+  // re-render the field empty and swallow the minus sign, so skip it; `_coordsBad`
+  // keeps Apply from using the stale value meanwhile.
+  private _coordInput(e: Event, set: (v: string) => void): void {
+    const el = e.target as HTMLInputElement;
+    if (!el.validity.badInput) set(el.value);
+  }
+  private _coordsBad(group: 'manual' | 'record'): boolean {
+    return this.querySelector(`input[data-coord="${group}"]:invalid`) !== null;
+  }
+
   private _manualCoordCard(lm: GeoLandmark) {
     const p = this.planner;
     // Split a pasted "lat, lon" pair across both fields (Latitude field only).
@@ -8195,7 +8227,7 @@ export class Sidebar extends LitElement {
     const apply = () => {
       const lat = Number(this._manualLat.trim());
       const lon = Number(this._manualLon.trim());
-      if (!this._manualLat.trim() || !this._manualLon.trim() || !isFinite(lat) || !isFinite(lon)) {
+      if (this._coordsBad('manual') || !this._manualLat.trim() || !this._manualLon.trim() || !isFinite(lat) || !isFinite(lon)) {
         this._manualErr = 'Enter both latitude and longitude.'; this.requestUpdate(); return;
       }
       if (lat < -90 || lat > 90) { this._manualErr = 'Latitude must be between −90 and 90.'; this.requestUpdate(); return; }
@@ -8215,19 +8247,18 @@ export class Sidebar extends LitElement {
           Type or paste coordinates. Pasting a <code>lat, lon</code> pair into Latitude fills both.
         </div>
         <div class="row" style="margin-top:0"><label>Latitude</label>
-          <input type="number" step="any" placeholder="e.g. 45.123456" .value=${this._manualLat}
+          <input type="number" step="any" data-coord="manual" placeholder="e.g. 45.123456" .value=${this._manualLat}
                  @paste=${(e: ClipboardEvent) => {
                    const raw = e.clipboardData?.getData('text') ?? '';
                    if (trySplit(raw)) e.preventDefault();
                  }}
-                 @input=${(e: Event) => {
-                   const v = (e.target as HTMLInputElement).value;
+                 @input=${(e: Event) => this._coordInput(e, v => {
                    if (!trySplit(v)) this._manualLat = v;
-                 }}>
+                 })}>
         </div>
         <div class="row"><label>Longitude</label>
-          <input type="number" step="any" placeholder="e.g. -93.123456" .value=${this._manualLon}
-                 @input=${(e: Event) => { this._manualLon = (e.target as HTMLInputElement).value; }}>
+          <input type="number" step="any" data-coord="manual" placeholder="e.g. -93.123456" .value=${this._manualLon}
+                 @input=${(e: Event) => this._coordInput(e, v => { this._manualLon = v; })}>
         </div>
         <button class="btn" style="width:100%;margin-top:6px;font-size:11px" @click=${apply}>Apply coordinates</button>
         ${this._manualErr ? html`
@@ -8392,7 +8423,7 @@ export class Sidebar extends LitElement {
     };
     const addManual = () => {
       const lat = Number(this._recordLat.trim()), lon = Number(this._recordLon.trim());
-      const id = (isFinite(lat) && isFinite(lon)) ? p.addManualRecordedPin(lat, lon) : null;
+      const id = (!this._coordsBad('record') && isFinite(lat) && isFinite(lon)) ? p.addManualRecordedPin(lat, lon) : null;
       if (!id) { this._recordErr = 'Enter a valid lat, lon (−90..90, −180..180).'; this.requestUpdate(); return; }
       this._recordLat = ''; this._recordLon = ''; this._recordErr = ''; this.requestUpdate();
     };
@@ -8422,11 +8453,11 @@ export class Sidebar extends LitElement {
         <div style="font-size:10px;color:var(--text-dim);padding:1px 0 4px 2px">${tid ? recordReason : 'No tracker selected'}</div>
 
         <div class="row" style="margin-top:2px"><label>Manual</label>
-          <input type="number" step="any" placeholder="lat" style="min-width:0" .value=${this._recordLat}
+          <input type="number" step="any" data-coord="record" placeholder="lat" style="min-width:0" .value=${this._recordLat}
                  @paste=${(e: ClipboardEvent) => { if (trySplit(e.clipboardData?.getData('text') ?? '')) e.preventDefault(); }}
-                 @input=${(e: Event) => { const v = (e.target as HTMLInputElement).value; if (!trySplit(v)) this._recordLat = v; }}>
-          <input type="number" step="any" placeholder="lon" style="min-width:0" .value=${this._recordLon}
-                 @input=${(e: Event) => { this._recordLon = (e.target as HTMLInputElement).value; }}>
+                 @input=${(e: Event) => this._coordInput(e, v => { if (!trySplit(v)) this._recordLat = v; })}>
+          <input type="number" step="any" data-coord="record" placeholder="lon" style="min-width:0" .value=${this._recordLon}
+                 @input=${(e: Event) => this._coordInput(e, v => { this._recordLon = v; })}>
           <button class="btn" style="font-size:10px;padding:2px 8px" @click=${addManual}>+</button>
         </div>
         ${this._recordErr ? html`<div style="font-size:10px;color:#ff8a80;padding:1px 0 3px 2px">${this._recordErr}</div>` : nothing}
@@ -8574,7 +8605,7 @@ export class Sidebar extends LitElement {
       </div>
       <div class="row" title="Auto-paint this ground kind over the whole floor rect minus the walled house footprint — fixes the 'void yard' first impression. None = off.">
         <label>Yard fill</label>
-        <select style="flex:1"
+        <select .value=${f.yardFill ?? ''} style="flex:1"
                 @change=${(e: Event) => {
                   const v = (e.target as HTMLSelectElement).value;
                   if (!v) delete f.yardFill; else f.yardFill = v as GroundKind;
@@ -8647,7 +8678,7 @@ export class Sidebar extends LitElement {
                    @input=${(e: Event) => this._rangePreview(() => {
                      m.opacity = parseFloat((e.target as HTMLInputElement).value) || 1;
                    })}
-                 @change=${() => this.planner.save()}>
+                 @change=${() => this._rangeCommit()}>
           </div>
           <button class="btn danger" style="width:100%;margin-top:4px" @click=${this._removeObj}>
             Remove model
@@ -8786,7 +8817,7 @@ export class Sidebar extends LitElement {
         <input type="range" min="0.05" max="1" step="0.05" .value=${String(bg.opacity ?? 1)}
                style="width:90px"
                @input=${(e: Event) => { bg.opacity = parseFloat((e.target as HTMLInputElement).value) || 1; p.emitConfig(); }}
-               @change=${() => p.save()}>
+               @change=${() => this._rangeCommit()}>
       </div>
       <div class="row"><label>Rotation°</label>
         <input type="number" min="-360" max="360" step="1" .value=${String(bg.rotation || 0)} data-model=${String(bg.rotation || 0)}

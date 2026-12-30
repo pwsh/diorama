@@ -67,6 +67,7 @@ export interface HaDevice {
   name_by_user: string | null;
   connections?: Array<[string, string]>;
   area_id?: string | null;     // HA area this device belongs to (area-filtered pickers)
+  parent_device_id?: string | null;   // set on HA child devices; a null area_id then means the parent's
 }
 
 // A floor-registry row (HA 2024.4+ `config/floor_registry/list`). Diorama
@@ -481,6 +482,7 @@ export class HassClient implements HaApi {
             .map(c => [String((c as unknown[])[0]), String((c as unknown[])[1])] as [string, string])
         : undefined,
       area_id: typeof d.area_id === 'string' ? d.area_id : null,
+      parent_device_id: typeof d.parent_device_id === 'string' ? d.parent_device_id : null,
     }));
   }
 

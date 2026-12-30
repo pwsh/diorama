@@ -337,16 +337,20 @@ export class MmwaveEditor extends LitElement {
         ${verts.map((v, vi) => html`
           <tr>
             <td class="dim">${vi + 1}</td>
-            <td><input type="number" data-vx=${vi} .value=${String(Math.round(v.x))}
+            <td><input type="number" data-vx=${vi} .value=${String(Math.round(v.x))} data-model=${String(Math.round(v.x))}
                        @change=${(e: Event) => {
+                         const n = parseFloat((e.target as HTMLInputElement).value);
+                         if (!isFinite(n)) return;   // blank → num-commit restores the field
                          const next = verts.map(q => ({ ...q }));
-                         next[vi].x = parseFloat((e.target as HTMLInputElement).value) || 0;
+                         next[vi].x = n;
                          commit(next);
                        }}></td>
-            <td><input type="number" data-vy=${vi} .value=${String(Math.round(v.y))}
+            <td><input type="number" data-vy=${vi} .value=${String(Math.round(v.y))} data-model=${String(Math.round(v.y))}
                        @change=${(e: Event) => {
+                         const n = parseFloat((e.target as HTMLInputElement).value);
+                         if (!isFinite(n)) return;
                          const next = verts.map(q => ({ ...q }));
-                         next[vi].y = parseFloat((e.target as HTMLInputElement).value) || 0;
+                         next[vi].y = n;
                          commit(next);
                        }}></td>
             <td><button class="mmw-mini" title="Remove vertex"
@@ -434,9 +438,10 @@ export class MmwaveEditor extends LitElement {
             <div class="mmw-grid2">
               ${(['x', 'y', 'radius'] as const).map(field => html`
                 <label>${field === 'radius' ? 'Radius (mm)' : `${field.toUpperCase()} (mm)`}</label>
-                <input type="number" data-obj-${field} .value=${String(Math.round(objs[sel][field]))}
+                <input type="number" data-obj-${field} .value=${String(Math.round(objs[sel][field]))} data-model=${String(Math.round(objs[sel][field]))}
                        @change=${(e: Event) => {
-                         const v = parseFloat((e.target as HTMLInputElement).value) || 0;
+                         const v = parseFloat((e.target as HTMLInputElement).value);
+                         if (!isFinite(v)) return;
                          p.fenceObjectWrite(s.id, sel);
                          p.saveObjectField(s, sel, field, v);
                          p.emitConfig();
@@ -514,9 +519,11 @@ export class MmwaveEditor extends LitElement {
                              min=${(a.min as number) ?? nothing}
                              max=${(a.max as number) ?? nothing}
                              step=${(a.step as number) ?? nothing}
-                             .value=${st.state}
-                             @change=${(e: Event) => p.writeCoord(entityId,
-                               parseFloat((e.target as HTMLInputElement).value) || 0)}>
+                             .value=${st.state} data-model=${st.state}
+                             @change=${(e: Event) => {
+                               const v = parseFloat((e.target as HTMLInputElement).value);
+                               if (isFinite(v)) p.writeCoord(entityId, v);   // blank must not send 0
+                             }}>
                       <span class="mmw-unit">${this._unit(entityId)}</span>`;
         }
         case 'switch':
@@ -527,7 +534,7 @@ export class MmwaveEditor extends LitElement {
         case 'select': {
           const opts = Array.isArray(st.attributes?.options)
             ? (st.attributes.options as unknown[]).map(String) : [];
-          return html`<select data-ctrl-select=${entityId}
+          return html`<select .value=${st.state} data-ctrl-select=${entityId}
                               @change=${(e: Event) =>
                                 p.selectOption(entityId, (e.target as HTMLSelectElement).value)}>
             ${opts.length === 0 ? html`<option value=${st.state}>${st.state}</option>` : nothing}
