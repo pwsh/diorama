@@ -22,9 +22,8 @@ export interface ChangelogEntry {
 export const CHANGELOG_DISPLAY_COUNT = 10;
 
 export const CHANGELOG: ChangelogEntry[] = [
-  // DRAFT — bump package.json + tag when cutting v0.67.2
   {
-    version: 'v0.67.2', name: 'loose ends', date: '2026-12-30',
+    version: 'v0.67.2', name: 'loose ends', date: '2026-12-31',
     notes: [
       'Avatars no longer get stuck at the end of a wall or in a doorway, and someone standing in a shower is recognised wherever they stand in it',
       'Undo takes back a whole name or colour change in one step instead of one letter at a time',

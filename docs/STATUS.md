@@ -1,7 +1,6 @@
 # Project status & pick-up guide
 
-Last updated: 2026-12-29, at **v0.67.1** + unreleased fixes on main (drafted
-as v0.67.2 in `src/changelog.ts`). This is the single document to read (alongside
+Last updated: 2026-12-30, at **v0.67.2**. This is the single document to read (alongside
 `CLAUDE.md`) to resume work with full context.
 
 ## Where things stand
@@ -466,8 +465,7 @@ instance.
 
 ### Shipped since the DESIGN-sims arc (reverse order)
 
-- **Open-items sweep** (2026-12-29, after v0.67.1; on main + live HA, not
-  released). Every item the review batch left open, plus the test pages that
+- **Open-items sweep** (2026-12-29; shipped in v0.67.2). Every item the review batch left open, plus the test pages that
   had been failing for months:
   **Avatars** — figures could stop at a wall end or door jamb for seconds or
   for good: `_losClearWorld` sampled every 75 mm and missed clipped corner
