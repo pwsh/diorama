@@ -465,6 +465,13 @@ instance.
 
 ### Shipped since the DESIGN-sims arc (reverse order)
 
+- **ESPHome's built-in LD2450 entities** (2026-12-31, user question; not
+  released). `xy` text sensors (no more mixed X / Y frames), on-device polygon
+  zones as a third zone group everywhere zones appear, and the `xy_unfiltered`
+  button pressed only while someone is looking. New `src/ld2450-native.ts`,
+  `ld2450-native-test` 64/64 against a simulated device; NOT yet tried on real
+  hardware. Details in `CLAUDE.md`.
+
 - **Open-items sweep** (2026-12-29; shipped in v0.67.2). Every item the review batch left open, plus the test pages that
   had been failing for months:
   **Avatars** — figures could stop at a wall end or door jamb for seconds or

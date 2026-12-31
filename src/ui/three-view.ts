@@ -2465,6 +2465,10 @@ export class ThreeView extends LitElement {
             if (filt.enabled && filt.vertices.length >= 3)
               zones.push({ vertices: transformVerts(s, filt.vertices), color: 0xf44336,
                            occupied: inPoly(filt.vertices) });
+          for (const poly of z.polygon ?? [])
+            if (poly.enabled && poly.vertices.length >= 3)
+              zones.push({ vertices: transformVerts(s, poly.vertices), color: 0x26a69a,
+                           occupied: p.polygonZoneLit(s, poly) });
         }
         if (o) for (const obj of o) if (obj.enabled) {
           const wp = localToWorld(s, obj.x, obj.y);

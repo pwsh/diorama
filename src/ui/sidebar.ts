@@ -50,14 +50,14 @@ import {
   floorsDisplayOrder,
 } from '../geometry.js';
 import { solveHomography, homographyResidualsMm } from '../homography.js';
-import { padZoneVertices } from '../sensor-discovery.js';
+import { padZoneVertices, zoneMaxVertices } from '../sensor-discovery.js';
 import {
   resolveSunPlan, solarAim, solarTrackOpts, solarRotation, solarPowerValue, solarPowerText,
   SOLAR_FIXED_AZIMUTH_DEG, SOLAR_FIXED_TILT_DEG, SOLAR_TILT_MIN, SOLAR_TILT_MAX,
 } from '../solar.js';
 import { demoSunAltAz } from '../weather.js';
 import { CLOCK_PRESETS, DATE_PRESETS, type ValueRule, type RuleOp } from '../value-rules.js';
-import type { Vec2, InfoCard, InfoCardMount, InfoCardDisplayMode, ActionButton, ActionKind, Ruler, DimensionMode, NeighborhoodConfig, DoorKind, GarageStyle } from '../types.js';
+import type { Vec2, ZonePrefix, InfoCard, InfoCardMount, InfoCardDisplayMode, ActionButton, ActionKind, Ruler, DimensionMode, NeighborhoodConfig, DoorKind, GarageStyle } from '../types.js';
 import { resolveRulerEnds, doorOpenFraction } from '../geometry.js';
 import { floorElevationMm, DOOR_DEFAULT_W, doorDefaultWidth, isSlidingDoorKind,
   isDoubleLeafDoorKind, rotateDoorAboutCenter, rotateWindowAboutCenter,
@@ -7305,6 +7305,7 @@ export class Sidebar extends LitElement {
               confinement does nothing here)</div>`
           : ''}
         ${this._avatarGrid(s, (mut: () => void) => { mut(); p.save(); p.emitConfig(); })}
+        ${this._nativeRadarRows(s)}
         <div class="row"><label>HA Device</label>
           <!-- Use .value (property) not ?selected (attribute) so a freshly-
                dropped sensor with deviceSlug=null reliably resets to the
@@ -7355,7 +7356,11 @@ export class Sidebar extends LitElement {
     // ESPHome publishes entities incrementally on first connect; until both
     // arrays are non-empty the user would be editing stub data that gets
     // overwritten on the next slow-sync.
-    const ready = d.inclusionZoneSlugs.length > 0 || d.objectSlugs.length > 0;
+    const polyRefs = d.polygonZones ?? [];
+    // ESPHome's built-in component has none of the custom-firmware zones / halos.
+    const native = !d.inclusionZoneSlugs.length && !d.objectSlugs.length
+      && (polyRefs.length > 0 || d.targets.some(t => t.xy_id));
+    const ready = native || d.inclusionZoneSlugs.length > 0 || d.objectSlugs.length > 0;
     if (!ready) {
       return html`
         <div style="background:rgba(0,0,0,0.25);border-radius:4px;padding:6px;margin:4px 0">
@@ -7380,6 +7385,11 @@ export class Sidebar extends LitElement {
         <div style="font-size:11px;font-weight:600;color:var(--text-dim);margin-bottom:4px">
           ${s.label || 'Sensor'} — HA data
         </div>
+        ${polyRefs.length ? html`
+          <h3>Polygon Zones</h3>
+          ${(zones.polygon ?? []).map((z, zi) => this._zoneRow(s, 'pz', zi, z, '#26a69a'))}` : nothing}
+        ${native ? (polyRefs.length ? nothing : html`
+          <div style="font-size:11px;color:var(--text-dim);padding:4px 0">This sensor publishes no zones.</div>`) : html`
         <h3>Inclusion Zones</h3>
         ${d.inclusionZoneSlugs.length === 0
           ? html`<div style="font-size:11px;color:var(--text-dim);padding:4px 0">Loading…</div>`
@@ -7394,8 +7404,9 @@ export class Sidebar extends LitElement {
         ${d.objectSlugs.length === 0
           ? html`<div style="font-size:11px;color:var(--text-dim);padding:4px 0">Loading…</div>`
           : objs.slice(0, d.objectSlugs.length)
-              .map((o, oi) => this._objectRow(s, oi, o))}
+              .map((o, oi) => this._objectRow(s, oi, o))}`}
         <h3 style="margin-top:14px">Targets</h3>
+        ${native ? nothing : html`
         <div style="display:flex;align-items:center;gap:6px;padding:2px 0 4px;font-size:11px;color:var(--text-dim)">
           <span style="flex:1">${p.useRawTargets ? 'Raw' : 'Averaged'}</span>
           <label class="mini-toggle">
@@ -7407,7 +7418,7 @@ export class Sidebar extends LitElement {
                    }}>
             <span></span>
           </label>
-        </div>
+        </div>`}
         ${[0, 1, 2].map(i => html`
           <div style="display:flex;align-items:center;gap:6px;font-size:11px;padding:2px 0;border-bottom:1px solid var(--border)">
             <div style="width:8px;height:8px;border-radius:50%;background:${['#4fc3f7','#81c784','#ffb74d'][i]}"></div>
@@ -7423,11 +7434,38 @@ export class Sidebar extends LitElement {
     `;
   }
 
-  private _zoneRow(s: Sensor, prefix: 'iz' | 'fz', zi: number, z: Zone, dotColor: string) {
+  // Options that only mean something for ESPHome's built-in ld2450 entities.
+  private _nativeRadarRows(s: Sensor) {
     const p = this.planner;
-    const expanded = (prefix === 'iz' ? p.izExpanded : p.fzExpanded)[s.id];
+    const d = p.discBy[s.id];
+    if (!s.deviceSlug || !d) return nothing;
+    const xy = d.targets.some(t => t.xy_id);
+    const flag = (key: 'mirrorRaw' | 'separateXY' | 'fastUpdates', label: string, title: string,
+                  after?: () => void) => html`
+      <div class="row" title=${title}>
+        <label>${label}</label>
+        <input type="checkbox" data-native-flag=${key} .checked=${s[key] === true}
+               @change=${(e: Event) => {
+                 if ((e.target as HTMLInputElement).checked) s[key] = true; else delete s[key];
+                 p.save(); after?.(); p.emitConfig();
+               }}>
+      </div>`;
+    return html`
+      ${xy || d.polygonZones?.length ? flag('mirrorRaw', 'Mounted upside down',
+        'Swaps left and right for the XY sensors and the polygon zones, which carry the radar\'s raw coordinates. Turn on if people appear mirrored.',
+        () => p.refreshPolygonZones(s)) : nothing}
+      ${xy && d.targets[0]?.x_id && d.targets[0]?.y_id ? flag('separateXY', 'Use separate X / Y',
+        'Read the separate X and Y sensors instead of the combined XY sensor. Only useful if your ESPHome filters correct them; they can briefly pair an old X with a new Y.') : nothing}
+      ${xy && d.fastXyButton ? flag('fastUpdates', 'Fast updates on screen',
+        'Ask the sensor for about 10 positions a second whenever this floor is on screen, instead of 1. Adds Home Assistant traffic and history. The technical editor always does this while it is open.') : nothing}`;
+  }
+
+  private _zoneRow(s: Sensor, prefix: ZonePrefix, zi: number, z: Zone, dotColor: string) {
+    const p = this.planner;
+    const expanded = p.zoneExpanded(s.id, prefix);
     const slug = (prefix === 'iz' ? p.discBy[s.id]?.inclusionZoneSlugs
-                                  : p.discBy[s.id]?.filterZoneSlugs)?.[zi];
+      : prefix === 'fz' ? p.discBy[s.id]?.filterZoneSlugs : undefined)?.[zi];
+    const err = prefix === 'pz' ? p.polygonZoneError[p.discBy[s.id]?.polygonZones?.[zi]?.textId ?? ''] : undefined;
     const enId = slug ? `switch.${s.deviceSlug}_${slug}_enable` : null;
     const isExp = expanded.has(zi);
     return html`
@@ -7436,25 +7474,26 @@ export class Sidebar extends LitElement {
           <div class="zone-dot" style="background:${dotColor};opacity:${z.enabled ? 1 : 0.3}"></div>
           <span style="flex:1;font-size:12px">${z.name}</span>
           <label class="mini-toggle">
-            <input type="checkbox" .checked=${z.enabled}
+            <input type="checkbox" .checked=${z.enabled} ?disabled=${prefix === 'pz' && z.vertices.length < 3}
                    @change=${(e: Event) => p.setZoneEnabled(s, prefix, zi,
                      (e.target as HTMLInputElement).checked, enId)}>
             <span></span>
           </label>
           <button class="icon-btn edit-btn" title=${isExp ? 'Hide anchors' : 'Show anchors'}
-                  style=${isExp ? `color:${prefix === 'iz' ? '#90caf9' : '#ef9a9a'}` : ''}
+                  style=${isExp ? `color:${prefix === 'iz' ? '#90caf9' : prefix === 'fz' ? '#ef9a9a' : '#80cbc4'}` : ''}
                   @click=${() => {
                     if (z.vertices.length < 3) { startZoneEdit(p, s.id, prefix, zi); return; }
                     if (expanded.has(zi)) expanded.delete(zi); else expanded.add(zi);
                     p.emitConfig();
                   }}>${isExp ? '✕' : '✏'}</button>
         </div>
+        ${err ? html`<div style="font-size:10px;color:#ffab40;padding:0 0 4px">${err}</div>` : nothing}
         ${isExp ? this._zoneEditor(s, prefix, zi, z.vertices) : nothing}
       </div>
     `;
   }
 
-  private _zoneEditor(s: Sensor, prefix: 'iz' | 'fz', zi: number, vertices: { x: number; y: number }[]) {
+  private _zoneEditor(s: Sensor, prefix: ZonePrefix, zi: number, vertices: { x: number; y: number }[]) {
     const p = this.planner;
     const verts = vertices.length ? [...vertices] : [{ x: 0, y: 0 }];
     while (verts.length < 3) verts.push({ x: 0, y: 0 });
@@ -7470,7 +7509,7 @@ export class Sidebar extends LitElement {
     };
     const writeAll = (next: readonly { x: number; y: number }[]) => {
       p.fenceZoneWrite(s.id, prefix, zi);
-      p.saveAllZoneVertices(s, prefix, zi, padZoneVertices(next));
+      p.saveAllZoneVertices(s, prefix, zi, prefix === 'pz' ? [...next] : padZoneVertices(next));
     };
     return html`
       <div style="background:rgba(0,0,0,0.3);border-radius:4px;padding:6px;margin-bottom:4px">
@@ -7483,12 +7522,12 @@ export class Sidebar extends LitElement {
                    style="width:100%;background:#111;border:1px solid var(--border);border-radius:3px;color:var(--text);font-size:11px;padding:2px 4px">
             <input type="number" .value=${String(Math.round(v.y))} data-model=${String(Math.round(v.y))} @change=${onSave(vi, 'y')}
                    style="width:100%;background:#111;border:1px solid var(--border);border-radius:3px;color:var(--text);font-size:11px;padding:2px 4px">
-            <button class="icon-btn" title="Remove vertex"
+            <button class="icon-btn" title="Remove vertex" ?disabled=${prefix === 'pz' && verts.length <= 3}
                     @click=${() => { verts.splice(vi, 1); writeAll(verts); }}>✕</button>
           `)}
         </div>
         <div style="display:flex;gap:4px;margin-top:4px">
-          ${verts.length < 8 ? html`
+          ${verts.length < zoneMaxVertices(prefix) ? html`
             <button class="btn" style="font-size:11px;padding:2px 6px"
                     @click=${() => startZoneEdit(p, s.id, prefix, zi)}>+ Vertex</button>
           ` : nothing}

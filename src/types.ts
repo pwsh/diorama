@@ -724,6 +724,15 @@ export interface Sensor {
   // the raw marker stays UNCLAMPED, so the overshoot is still visible.
   // Item level, absent = off (no repairFloor entry needed).
   confineToRoom?: boolean;
+  // ESPHome `xy` sensors + polygon zones carry the radar's RAW coordinates, so a
+  // radar mounted upside down needs its left / right mirrored here (its separate
+  // X / Y sensors are corrected in YAML instead and are NOT touched).
+  mirrorRaw?: boolean;
+  // Read the separate X and Y sensors even though an `xy` sensor exists.
+  separateXY?: boolean;
+  // Keep `xy` at the radar's full rate whenever this floor is on screen, not
+  // only while the technical editor is open. More HA traffic + history.
+  fastUpdates?: boolean;
   // Last-known-good zone vertices. Persisted so a reload paints zones from
   // store immediately, before HA's first state push completes — protects
   // against the case where firmware re-publishes partial / zeroed values
@@ -731,6 +740,10 @@ export interface Sensor {
   zoneCache?: {
     inclusion: Vec2[][];
     filter: Vec2[][];
+    // ESPHome polygon zones by text entity id, in the RAW radar frame. An empty
+    // polygon is the only "off" those have, so this is also what switching a
+    // zone back on restores.
+    polygon?: Record<string, Vec2[]>;
   };
 }
 
@@ -2186,7 +2199,16 @@ export interface Layer2DPreset {
 export interface ZonesLive {
   inclusion: Zone[];
   filter: Zone[];
+  polygon?: Zone[];              // ESPHome on-device polygon zones, in discovery order
 }
+
+// Which polygon group a zone belongs to: Diorama-firmware inclusion / filter
+// zones, or ESPHome's own ld2450 polygon zones (see ld2450-native.ts).
+export type ZonePrefix = 'iz' | 'fz' | 'pz';
+
+// One ESPHome polygon zone: its `text.*` entity (the polygon) and the presence
+// `binary_sensor.*` paired with it by name (null = no confident match).
+export interface PolygonZoneRef { textId: string; presenceId: string | null; name: string }
 
 // Observed push cadence for ONE radar target slot (runtime-only; never
 // persisted). Diorama applies NO rate limiting to target positions —
@@ -2225,7 +2247,8 @@ export type ConnStatus = 'connected' | 'disconnected' | 'error' | 'auth_invalid'
 export interface DiscoveredDevice {
   devicePrefix: string;
   targets: { x_id: string|null; y_id: string|null; speed_id: string|null;
-             angle_id: string|null; resolution_id: string|null }[];
+             angle_id: string|null; resolution_id: string|null;
+             xy_id?: string|null }[];           // "x,y" of ONE radar frame
   targetActive: (string|null)[];
   avgX: (string|null)[];
   avgY: (string|null)[];
@@ -2245,4 +2268,6 @@ export interface DiscoveredDevice {
   inclusionZoneSlugs: string[];
   filterZoneSlugs: string[];
   objectSlugs: string[];
+  polygonZones?: PolygonZoneRef[];
+  fastXyButton?: string|null;    // button.*_xy_unfiltered
 }

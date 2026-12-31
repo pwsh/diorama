@@ -1,4 +1,5 @@
-import type { DiscoveredDevice, HassState } from './types.js';
+import type { DiscoveredDevice, HassState, ZonePrefix } from './types.js';
+import { POLYGON_MAX_POINTS, findFastXyButton, findPolygonZones, findTargetXY } from './ld2450-native.js';
 
 export class SensorDiscovery {
   private _lastCount = -1;
@@ -13,6 +14,7 @@ export class SensorDiscovery {
     const anchors = [
       /^binary_sensor\.(.+)_presence$/,
       /^sensor\.(.+)_target_1_x$/,
+      /^sensor\.(.+)_target_1_xy$/,
       /^sensor\.(.+)_t1_avg_x$/,
     ];
     const found = new Set<string>();
@@ -32,7 +34,10 @@ export class SensorDiscovery {
   // `switch.radar_kitchen_zone_1_enable`, which belongs to device
   // `radar_kitchen` (a longer slug sharing the prefix).
   discoverForDevice(states: Record<string, HassState>, p: string,
-                    knownDevices?: readonly string[]): DiscoveredDevice {
+                    knownDevices?: readonly string[],
+                    // Everything HA's registry lists under the same (single-radar)
+                    // device: finds ESPHome entities renamed off the slug.
+                    registryIds: readonly string[] = []): DiscoveredDevice {
     // Cache is hot only once the device has finished its initial entity
     // publish — both inclusion zones and object halos must be present. (Filter
     // zones are optional.) On a partial cache, re-scan so newly-arrived
@@ -65,6 +70,7 @@ export class SensorDiscovery {
         speed_id:      e(`sensor.${p}_target_${t}_speed`),
         angle_id:      e(`sensor.${p}_target_${t}_angle`),
         resolution_id: e(`sensor.${p}_target_${t}_resolution`),
+        xy_id:         e(`sensor.${p}_target_${t}_xy`),
       });
       r.avgX.push(e(`sensor.${p}_t${t}_avg_x`));
       r.avgY.push(e(`sensor.${p}_t${t}_avg_y`));
@@ -109,6 +115,15 @@ export class SensorDiscovery {
     }
     r.haloOccupied = r.objectSlugs.map(slug =>
       e(`binary_sensor.${p}_${slug}_halo_occupied`) || e(`binary_sensor.${p}_${slug}_occupied`));
+    // ESPHome's built-in component (see ld2450-native.ts).
+    const own = Object.keys(states).filter(id => {
+      const dot = id.indexOf('.');
+      return id.startsWith(p + '_', dot + 1) && ownsSlug(id.slice(dot + p.length + 2));
+    });
+    const reg = registryIds.filter(id => states[id] !== undefined);
+    for (let t = 1; t <= 3; t++) r.targets[t - 1].xy_id ??= findTargetXY(reg, t);
+    r.polygonZones = findPolygonZones(states, [...new Set([...own, ...reg])], p);
+    r.fastXyButton = findFastXyButton(states, own) ?? findFastXyButton(states, reg);
     this._perDev[p] = r;
     return r;
   }
@@ -178,6 +193,7 @@ export function semanticEntityIds(d: DiscoveredDevice): Set<string> {
   };
   for (const t of d.targets ?? []) {
     add(t.x_id); add(t.y_id); add(t.speed_id); add(t.angle_id); add(t.resolution_id);
+    add(t.xy_id);
   }
   addAll(d.targetActive); addAll(d.avgX); addAll(d.avgY);
   add(d.targetCount);
@@ -186,6 +202,8 @@ export function semanticEntityIds(d: DiscoveredDevice): Set<string> {
   add(d.sensorHeight); add(d.mountAngle);
   add(d.procTime); add(d.procWarn); add(d.hasTarget);
   addAll(d.haloOccupied);
+  for (const z of d.polygonZones ?? []) { add(z.textId); add(z.presenceId); }
+  add(d.fastXyButton);
   const p = d.devicePrefix;
   for (const slug of [...(d.inclusionZoneSlugs ?? []), ...(d.filterZoneSlugs ?? [])]) {
     add(`switch.${p}_${slug}_enable`);
@@ -210,6 +228,8 @@ export function semanticEntityIds(d: DiscoveredDevice): Set<string> {
  * honour them or a zone silently loses (or gains) vertices.
  */
 export const MAX_ZONE_VERTICES = 8;
+export const zoneMaxVertices = (prefix: ZonePrefix): number =>
+  prefix === 'pz' ? POLYGON_MAX_POINTS : MAX_ZONE_VERTICES;
 
 /**
  * Trim a vertex list the way the firmware reads it back: stop at the first

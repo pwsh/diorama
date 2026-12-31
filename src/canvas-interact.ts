@@ -24,7 +24,9 @@ import {
 } from './canvas-hit.js';
 import type { Planner, Drag, IdentifyKind } from './planner.js';
 import { NEW_ROOM, NEW_LANDMARK } from './planner.js';
-import type { Vec2, Furniture, ObjectRecipe, Light, Wall, WindowKind, DoorKind, RulerEnd } from './types.js';
+import { zoneGroup } from './ld2450-native.js';
+import { zoneMaxVertices } from './sensor-discovery.js';
+import type { Vec2, ZonePrefix, Furniture, ObjectRecipe, Light, Wall, WindowKind, DoorKind, RulerEnd } from './types.js';
 
 // ── Smart alignment guides (universal, cross-category) ─────────────────────
 // The pool is EVERY structural reference point on the current floor — wall
@@ -94,7 +96,7 @@ export function cancelCanvasDrag(p: Planner): void {
   const sa = p.activeSensor();
   if (sa && (drag.kind === 'vert' || drag.kind === 'zonemove')) {
     const zl = p.zonesBy[sa.id];
-    const arr = zl ? (drag.prefix === 'iz' ? zl.inclusion : zl.filter) : null;
+    const arr = zl ? zoneGroup(zl, drag.prefix) : null;
     if (arr?.[drag.zi]) arr[drag.zi].vertices = drag.startVerts.map(v => ({ ...v }));
   } else if (sa && drag.kind === 'obj') {
     const o = p.objectsBy[sa.id]?.[drag.oi];
@@ -2085,7 +2087,7 @@ export function onCanvasMouseMove(p: Planner, canvas: HTMLCanvasElement, view: V
       case 'vert': {
         const sa = p.activeSensor();
         if (sa) {
-          const arr = drag.prefix === 'iz' ? p.zonesBy[sa.id].inclusion : p.zonesBy[sa.id].filter;
+          const arr = zoneGroup(p.zonesBy[sa.id], drag.prefix);
           const local = worldToLocal(sa, mm.x, mm.y);
           const sv = drag.startVerts;
           const n = sv.length;
@@ -2099,7 +2101,7 @@ export function onCanvasMouseMove(p: Planner, canvas: HTMLCanvasElement, view: V
       case 'zonemove': {
         const sa = p.activeSensor();
         if (sa) {
-          const arr = drag.prefix === 'iz' ? p.zonesBy[sa.id].inclusion : p.zonesBy[sa.id].filter;
+          const arr = zoneGroup(p.zonesBy[sa.id], drag.prefix);
           const dWorldX = mm.x - drag.startMm.x;
           const dWorldY = mm.y - drag.startMm.y;
           const t = (sa.heading || 0) * Math.PI / 180;
@@ -2691,7 +2693,7 @@ export function onCanvasMouseUp(p: Planner, canvas: HTMLCanvasElement, e?: Mouse
     const o = p.objectsBy[sa.id][drag.oi];
     p.saveObjectField(sa, drag.oi, 'radius', o.radius);
   } else if ((drag.kind === 'vert' || drag.kind === 'zonemove') && sa) {
-    const arr = drag.prefix === 'iz' ? p.zonesBy[sa.id].inclusion : p.zonesBy[sa.id].filter;
+    const arr = zoneGroup(p.zonesBy[sa.id], drag.prefix);
     arr[drag.zi].vertices = arr[drag.zi].vertices.map(v => ({
       x: Math.round(v.x / 10) * 10, y: Math.round(v.y / 10) * 10,
     }));
@@ -2877,6 +2879,7 @@ export function onCanvasClick(p: Planner, canvas: HTMLCanvasElement, view: View,
       const snapped = closing ? snapVertex15(prev, first, local) : snapVertex15(prev, null, local);
       nx = snapped.x; ny = snapped.y;
     }
+    if (verts.length >= zoneMaxVertices(p.editZone.prefix)) return;   // the device has no more slots
     // A double-click (click, click, dblclick-finish) lands the same point twice
     // — skip a vertex within ~1 mm of the previous one (degenerate edge).
     const last = verts[verts.length - 1];
@@ -3775,7 +3778,7 @@ export function onCanvasDblClick(p: Planner, canvas: HTMLCanvasElement, view: Vi
     }
     const wv = hitVertexOrZone(p, view, mm);
     if (wv) {
-      const expanded = wv.prefix === 'iz' ? p.izExpanded[sa.id] : p.fzExpanded[sa.id];
+      const expanded = p.zoneExpanded(sa.id, wv.prefix);
       if (expanded.has(wv.zi)) expanded.delete(wv.zi); else expanded.add(wv.zi);
       p.emitConfig();
       return;
@@ -3812,8 +3815,8 @@ export function onCanvasDblClick(p: Planner, canvas: HTMLCanvasElement, view: Vi
 }
 
 // Zone-edit helpers
-export function startZoneEdit(p: Planner, sensorId: string, prefix: 'iz' | 'fz', zi: number): void {
-  const arr = prefix === 'iz' ? p.zonesBy[sensorId].inclusion : p.zonesBy[sensorId].filter;
+export function startZoneEdit(p: Planner, sensorId: string, prefix: ZonePrefix, zi: number): void {
+  const arr = zoneGroup(p.zonesBy[sensorId], prefix);
   p.editZone = { sensorId, prefix, zi, verts: [...arr[zi].vertices], mousePos: null };
   p.setView('2d');
   p.emitConfig();

@@ -617,6 +617,9 @@ edit. Image stored as a data URL in HA along with the rest of the diorama.
   screen-right matches 2D world `+X` regardless of camera azimuth.
 - Custom element prefix is `diorama-*`. CSS `floor-planner-*` selectors no
   longer exist.
+- ESPHome's built-in `ld2450` component (2026.11+): the combined `xy` sensors,
+  on-device polygon zones and the `xy_unfiltered` button are picked up
+  automatically — setup in the [mmWave guide](https://pwsh.github.io/diorama/guide/mmwave.html).
 - LD2450 device-specific naming (slugs, entity prefixes, the "LD2450" tool
   button label) stays — that's hardware naming.
 

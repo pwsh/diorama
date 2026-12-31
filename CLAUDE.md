@@ -2433,6 +2433,15 @@ source mutations each produced exactly its targeted failure).
   deleted with them — styled-but-unused alarm CSS is how a removed alarm comes back
   fully dressed. A comment records WHY there is no comparator so nobody re-adds one.
 
+### ESPHome's built-in LD2450 entities (2026-12-31)
+ESPHome 2026.11 added to its own `ld2450` component: `xy` text sensors (`"x,y"` mm from ONE frame / `"NA"`), on-device polygon zones (a `text.*` holding `x,y;x,y;…` + a presence `binary_sensor.*`) and the `xy_unfiltered` button (10 s of unthrottled `xy` per press). Pure formats + discovery in **`src/ld2450-native.ts`**; everything there is in the radar's RAW frame. Test `ld2450-native-test.html` (`LD2450NATIVE PASS 64/64`, simulated device; run with a 250 s virtual-time budget).
+- **Target source order** (`updateLerpGoals`): averaged sensors (custom firmware, unless raw is chosen) → `xy` → separate X / Y. ESPHome throttles and sends X and Y independently, so pairing them mixes frames. `Sensor.separateXY` opts out; `Sensor.mirrorRaw` (upside-down mount) mirrors `xy` + polygon zones only, never separate X / Y.
+- **Zones are a third group `pz`** (`ZonePrefix`; resolve through `zoneGroup()` / `Planner.zoneExpanded()`, never an `iz ? … : …` ternary). No 8-slot or (0,0)-sentinel rule: 3–23 points, (0,0) is an ordinary point (`zoneMaxVertices`). One text write per edit; the device rejects the whole polygon for one bad point, so `fitPolygonToDevice` clamps first.
+- **A rejected polygon is SILENT** (the device republishes the old one = no HA event): `_polyPending` waits 5 s for the echo, then restores the device's shape + sets `polygonZoneError`. An empty polygon is the only "off", so the shape is kept in `zoneCache.polygon` (raw frame, by text id).
+- **No config-path rule for `text.*`**: `_syncPolygonZones` string-compares on every state event and emits config only on a real change.
+- **Presence sensors are paired by NAME** (ESPHome publishes no link); a tie stays unpaired. Entities renamed off the slug are found through the registry, only when that device hosts one radar.
+- **Fast updates**: `_fastXyTick` (4 s) presses the button only while the technical editor holds it or `Sensor.fastUpdates` is on AND frames are being drawn. If the button's state moved since our last press another screen is pressing, so we skip.
+
 ### mmWave presence history + heat-map (2026-08-19, user-requested)
 `src/mmwave-history.ts` (PURE, ZERO imports, no `Date.now()` — caller always supplies
 the epoch; the geo/trilateration/flights idiom, node-safe) + `src/history-store.ts`
@@ -2524,7 +2533,7 @@ resolved its open items and added the entries marked (2026-09-26).
 - **LD2450 entity naming is SAFE** — the component's current docs match
   `sensor-discovery.ts`'s regexes byte-for-byte. ESPHome's 2026.1→2026.8 `id`/`name_id`
   migration is scoped to **ESPHome's OWN web-server URLs and SSE payload**, NOT HA
-  `entity_id`s. ESPHome 2025.8's `[ld2450] replace throttle with native filters` is a
+  `entity_id`s. The component's NEWER entities (`xy`, polygon zones) are supported too — see "ESPHome's built-in LD2450 entities". ESPHome 2025.8's `[ld2450] replace throttle with native filters` is a
   firmware YAML-syntax break only (no entity/id change). Close this worry.
 - **No new HA mechanism beats `state_changed`** for a browser panel, and recorder
   guidance for ~10 Hz positional data is unchanged: don't. See the presence-history

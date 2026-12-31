@@ -7,7 +7,7 @@ import { switchSize, distMM, pointToSeg, transformVerts, centroid, localToWorld,
 import { layerIsOn } from './layer-defs.js';
 import type { Layers2D } from './types.js';
 import type { Planner } from './planner.js';
-import type { Vec2, Wall, Sensor, Furniture, BgImage, MotionSensor, EnvSensor, BleProxy, AlarmPanel, CalendarPanel, ThermostatFixture, SafetySensor, AlertBeacon, RobotFixture, CameraFixture, ProjectorFixture, ValveFixture, PlugFixture, SprinklerZone, FlagpoleFixture, SolarPanel, PresenceZone, InfoCard, ActionButton, Door, Window as WindowType, Floor, Ruler } from './types.js';
+import type { Vec2, ZonePrefix, Wall, Sensor, Furniture, BgImage, MotionSensor, EnvSensor, BleProxy, AlarmPanel, CalendarPanel, ThermostatFixture, SafetySensor, AlertBeacon, RobotFixture, CameraFixture, ProjectorFixture, ValveFixture, PlugFixture, SprinklerZone, FlagpoleFixture, SolarPanel, PresenceZone, InfoCard, ActionButton, Door, Window as WindowType, Floor, Ruler } from './types.js';
 import { SOLAR_DEFAULTS } from './solar.js';
 import type { FloorEdge } from './geometry.js';
 import { envChipHalfPx, infoCardHalfPx, actionButtonHalfPx, flightHitPx, roomLabelHalfPx,
@@ -205,7 +205,7 @@ export function hitFixture(p: Planner, mm: Vec2, hitMM: number): FixtureHit | nu
 
 export interface VertOrZoneHit {
   kind: 'vert' | 'zone';
-  prefix: 'iz' | 'fz';
+  prefix: ZonePrefix;
   zi: number;
   vi: number;
   startVerts: Vec2[];
@@ -216,7 +216,7 @@ export function hitVertexOrZone(p: Planner, view: View, mm: Vec2): VertOrZoneHit
   const vHit = Math.max(30, (10 * dpr) / Math.max(view.scale, 1e-9));
   const cHit = Math.max(50, (14 * dpr) / Math.max(view.scale, 1e-9));
   const check = (zoneArr: { vertices: Vec2[] }[], expanded: Set<number>,
-                 prefix: 'iz' | 'fz'): VertOrZoneHit | null => {
+                 prefix: ZonePrefix): VertOrZoneHit | null => {
     for (let zi = 0; zi < zoneArr.length; zi++) {
       const z = zoneArr[zi];
       if (!expanded.has(zi) || z.vertices.length === 0) continue;
@@ -239,7 +239,8 @@ export function hitVertexOrZone(p: Planner, view: View, mm: Vec2): VertOrZoneHit
   const zl = p.zonesBy[sa.id];
   if (!zl || !p.izExpanded[sa.id] || !p.fzExpanded[sa.id]) return null;
   return check(zl.inclusion, p.izExpanded[sa.id], 'iz') ||
-         check(zl.filter,    p.fzExpanded[sa.id], 'fz');
+         check(zl.filter,    p.fzExpanded[sa.id], 'fz') ||
+         check(zl.polygon ?? [], p.pzExpanded[sa.id] ?? new Set(), 'pz');
 }
 
 export interface ObjectHit { oi: number; startObj: Vec2; }

@@ -77,7 +77,8 @@ import {
 // the combined canvas bundle.
 export { flightFieldText, flightLabelLines };
 import type { Planner } from './planner.js';
-import type { Vec2, LightIconKind, Furniture, ObjectRecipe, RecipePrimitive, HassState, FloorTexKind, RobotFixture, Floor, Wall, Window as WindowType } from './types.js';
+import { zoneGroup } from './ld2450-native.js';
+import type { Vec2, ZonePrefix, LightIconKind, Furniture, ObjectRecipe, RecipePrimitive, HassState, FloorTexKind, RobotFixture, Floor, Wall, Window as WindowType } from './types.js';
 
 // ── `objectLabels` layer (absent = ON) ──────────────────────────────────────
 // Gates NAME / caption text on fixtures and structural items — door + window
@@ -134,6 +135,9 @@ export const COLORS = {
   filterFill:      'rgba(244,67,54,0.10)',
   filterStroke:    'rgba(244,67,54,0.65)',
   filterActive:    'rgba(244,67,54,0.40)',
+  polygonFill:     'rgba(38,166,154,0.12)',
+  polygonStroke:   'rgba(38,166,154,0.85)',
+  polygonActive:   'rgba(38,166,154,0.50)',
   haloIdle:        'rgba(255,152,0,0.30)',
   haloActive:      'rgba(255,152,0,0.70)',
   gridLine:        'rgba(255,255,255,0.06)',
@@ -1525,7 +1529,7 @@ export function liveDimChips(p: Planner): LiveDimChip[] {
     case 'vert': {
       const sa = p.activeSensor();
       const zs = sa ? p.zonesBy[sa.id] : null;
-      const zone = zs ? (d.prefix === 'iz' ? zs.inclusion : zs.filter)[d.zi] : null;
+      const zone = zs ? zoneGroup(zs, d.prefix)[d.zi] : null;
       if (sa && zone) {
         const pts = zone.vertices;
         const n = pts.length;
@@ -7753,6 +7757,20 @@ function drawAllZones(ctx: CanvasRenderingContext2D, p: Planner, view: View): vo
       ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
       ctx.fillText(prefixLabel(z.name), cp.x, cp.y - 22);
     }
+    for (const z of zones.polygon ?? []) {
+      if (!z.enabled || z.vertices.length < 3) continue;
+      const wv = transformVerts(s, z.vertices);
+      drawPolygonWorld(ctx, wv, view, {
+        fill: COLORS.polygonFill, stroke: COLORS.polygonStroke,
+        activeFill: COLORS.polygonActive, occupied: p.polygonZoneLit(s, z),
+      });
+      const ctr = centroid(wv);
+      const cp = mmToPx(view, ctr.x, ctr.y);
+      ctx.fillStyle = COLORS.polygonStroke;
+      ctx.font = `${11 * dpr}px sans-serif`;
+      ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+      ctx.fillText(prefixLabel(z.name), cp.x, cp.y - 22);
+    }
     for (let oi = 0; oi < objs.length; oi++) {
       const obj = objs[oi];
       if (!obj.enabled) continue;
@@ -7816,7 +7834,7 @@ function drawActiveOverlay(ctx: CanvasRenderingContext2D, p: Planner, view: View
   }
 
   const drawHandles = (zoneArr: typeof zones.inclusion, expanded: Set<number>,
-                       prefix: 'iz' | 'fz', hColor: string) => {
+                       prefix: ZonePrefix, hColor: string) => {
     zoneArr.forEach((z, zi) => {
       if (!expanded.has(zi) || z.vertices.length === 0) return;
       const wv = transformVerts(sa, z.vertices);
@@ -7847,13 +7865,14 @@ function drawActiveOverlay(ctx: CanvasRenderingContext2D, p: Planner, view: View
   if (!p.editZone) {
     drawHandles(zones.inclusion, p.izExpanded[sa.id], 'iz', '#42a5f5');
     drawHandles(zones.filter,    p.fzExpanded[sa.id], 'fz', '#ef5350');
+    drawHandles(zones.polygon ?? [], p.zoneExpanded(sa.id, 'pz'), 'pz', '#26a69a');
   }
 
   if (p.editZone && p.editZone.sensorId === sa.id) {
     const ez = p.editZone;
-    const isInc = ez.prefix === 'iz';
-    const strokeColor = isInc ? '#42a5f5' : '#ef5350';
-    const fillColor = isInc ? 'rgba(33,150,243,0.22)' : 'rgba(244,67,54,0.18)';
+    const [strokeColor, fillColor] = ez.prefix === 'iz' ? ['#42a5f5', 'rgba(33,150,243,0.22)']
+      : ez.prefix === 'fz' ? ['#ef5350', 'rgba(244,67,54,0.18)']
+      : ['#26a69a', 'rgba(38,166,154,0.22)'];
     if (ez.verts.length > 0) {
       const wv = transformVerts(sa, ez.verts);
       const pts = wv.map(v => mmToPx(view, v.x, v.y));

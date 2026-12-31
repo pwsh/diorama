@@ -3,6 +3,8 @@ import { HassClient, type HaApi, type ForecastRecord,
 import { activeEditGesture } from './edit-gesture.js';
 import { parseHeadlines, type CalEvent } from './surfaces.js';
 import { SensorDiscovery } from './sensor-discovery.js';
+import { FAST_XY_PRESS_MS, POLYGON_MIN_POINTS, fitPolygonToDevice, formatPolygonText, mirrorX,
+         parsePolygonText, parseTargetXY, zoneGroup } from './ld2450-native.js';
 import { loadStore, saveStore, newId, repairFloor, defaultStore, STORE_KEY,
          cfgBodyKey, loadConfigsCache, saveConfigsCache } from './storage.js';
 import { slugToName, normMac, localToWorld, segmentsIntersect, wallKind, wallCutsForSegment, mowerSweepWaypoints,
@@ -65,7 +67,7 @@ export interface BermudaDiscovery {
   scannedAt: number;
 }
 import type {
-  Store, Floor, Sensor, ZonesLive, ObjectHalo, LerpSlot, TargetPushStat,
+  Store, Floor, Sensor, Zone, ZonesLive, ZonePrefix, ObjectHalo, LerpSlot, TargetPushStat,
   HassState, ConnStatus, DiscoveredDevice, Vec2, AvatarKind, WeatherConfig, CameraFixture,
   ConfigIndex, ConfigMeta, ThermostatFixture, SafetySensor, AlertBeacon, Furniture, MqttBridgeConfig,
   AlertsConfig, GroundArea, Pool, CompassConfig, Ruler, RulerEnd, DimensionMode, NeighborhoodConfig,
@@ -317,8 +319,8 @@ export type Drag =
   | { kind: 'fixture'; fxKind: 'light' | 'switch'; idx: number; startMm: Vec2; start: Vec2 }
   | { kind: 'obj'; oi: number; startMm: Vec2; startObj: Vec2 }
   | { kind: 'objR'; oi: number; startMm: Vec2; startR: number }
-  | { kind: 'vert'; prefix: 'iz' | 'fz'; zi: number; vi: number; startMm: Vec2; startVerts: Vec2[] }
-  | { kind: 'zonemove'; prefix: 'iz' | 'fz'; zi: number; startMm: Vec2; startVerts: Vec2[] }
+  | { kind: 'vert'; prefix: ZonePrefix; zi: number; vi: number; startMm: Vec2; startVerts: Vec2[] }
+  | { kind: 'zonemove'; prefix: ZonePrefix; zi: number; startMm: Vec2; startVerts: Vec2[] }
   | { kind: 'bgMove'; startMm: Vec2; start: Vec2 }
   | { kind: 'bgCorner'; sx: number; sy: number; startBg: { x: number; y: number; w: number; h: number; rotation: number } }
   | { kind: 'motion'; id: string; startMm: Vec2; start: Vec2 }
@@ -379,7 +381,7 @@ export type Drag =
 
 export interface EditZone {
   sensorId: string;
-  prefix: 'iz' | 'fz';
+  prefix: ZonePrefix;
   zi: number;
   verts: Vec2[];        // sensor-local mm
   mousePos: Vec2 | null;
@@ -727,6 +729,7 @@ export class Planner extends EventTarget {
   targetPushBy: Record<string, TargetPushStat[]> = {};
   izExpanded: Record<string, Set<number>> = {};
   fzExpanded: Record<string, Set<number>> = {};
+  pzExpanded: Record<string, Set<number>> = {};
   editObject: Record<string, number> = {};
   drawingWall: { points: Vec2[]; id?: string } | null = null;
 
@@ -1920,6 +1923,9 @@ export class Planner extends EventTarget {
         if (Object.keys(this.bleSolves).length) this._fuseIdentities();
       }, Planner.FUSION_TICK_MS);
     }
+    if (!this._fastXyTimer && typeof setInterval !== 'undefined') {
+      this._fastXyTimer = setInterval(() => this._fastXyTick(), FAST_XY_PRESS_MS);
+    }
     // Auto-poll when the tab regains focus. WS state_changed events can be
     // missed while the page is backgrounded (browsers throttle WS on hidden
     // tabs); a fresh get_states resyncs everything cheaply.
@@ -1961,6 +1967,9 @@ export class Planner extends EventTarget {
     const ci = (t: ReturnType<typeof setInterval> | null): void => { if (t) clearInterval(t); };
     const ct = (t: ReturnType<typeof setTimeout> | null | undefined): void => { if (t) clearTimeout(t); };
     ci(this._fusionTimer); this._fusionTimer = null;
+    ci(this._fastXyTimer); this._fastXyTimer = null;
+    for (const k of Object.keys(this._polyPending)) ct(this._polyPending[k].timer);
+    this._polyPending = {};
     ci(this._calendarTimer); this._calendarTimer = null;
     ci(this._weatherTimer); this._weatherTimer = null;
     ci(this._weatherFcTimer); this._weatherFcTimer = null;
@@ -2217,7 +2226,7 @@ export class Planner extends EventTarget {
     const f = this.floor();
     for (const s of f.sensors) {
       if (!s.deviceSlug) continue;
-      if (!this.discBy[s.id]) this.discBy[s.id] = this.disc.discoverForDevice(states, s.deviceSlug);
+      if (!this.discBy[s.id]) this.discBy[s.id] = this._discover(s, states);
       this.ensureLiveState(s.id);
     }
     // Detector gating (perf): each detector skips an event whose entity it does
@@ -3472,7 +3481,7 @@ export class Planner extends EventTarget {
     const f = this.floor();
     for (const s of f.sensors) {
       if (!s.deviceSlug) continue;
-      this.discBy[s.id] = this.disc.discoverForDevice(states, s.deviceSlug);
+      this.discBy[s.id] = this._discover(s, states);
       this.ensureLiveState(s.id);
       this._syncZonesObjects(s, states);
     }
@@ -4012,6 +4021,7 @@ export class Planner extends EventTarget {
           z.inclusion[i].occupied = !isNaN(tc) && tc > 0;
           z.inclusion[i].targetCount = !isNaN(tc) ? tc : 0;
         }
+        this._syncPolygonZones(s, states);
       }
       if (o) {
         for (let i = 0; i < d.objectSlugs.length && i < 3; i++) {
@@ -4244,6 +4254,7 @@ export class Planner extends EventTarget {
     if (!this.zoneWriteTimer[sensorId])   this.zoneWriteTimer[sensorId]   = [null, null, null, null, null, null];
     if (!this.izExpanded[sensorId]) this.izExpanded[sensorId] = new Set();
     if (!this.fzExpanded[sensorId]) this.fzExpanded[sensorId] = new Set();
+    if (!this.pzExpanded[sensorId]) this.pzExpanded[sensorId] = new Set();
     if (this.editObject[sensorId] === undefined) this.editObject[sensorId] = -1;
   }
 
@@ -4281,7 +4292,204 @@ export class Planner extends EventTarget {
     return v * (nativeToMM || 1);
   }
 
-  zoneEntityId(s: Sensor, prefix: 'iz' | 'fz', zi: number, vi: number, axis: 'x' | 'y'): string | null {
+  zoneExpanded(sensorId: string, prefix: ZonePrefix): Set<number> {
+    const by = prefix === 'iz' ? this.izExpanded : prefix === 'fz' ? this.fzExpanded : this.pzExpanded;
+    return (by[sensorId] ??= new Set());
+  }
+
+  // ── ESPHome's built-in ld2450 (see ld2450-native.ts) ──────────────────────
+  private _discover(s: Sensor, states: Record<string, HassState>): DiscoveredDevice {
+    return this.disc.discoverForDevice(states, s.deviceSlug!, undefined, this._soleRadarEntities(s));
+  }
+  // The registry's entities for this sensor's device — [] when that device hosts
+  // several radars, where a name off the slug can't be told apart.
+  private _soleRadarEntities(s: Sensor): string[] {
+    const ids = this._mmwaveRegistryEntities(s);
+    const radars = new Set<string>();
+    for (const id of ids) {
+      const m = /^sensor\.(.+)_target_1_xy?$/.exec(id);
+      if (m) radars.add(m[1]);
+    }
+    return radars.size > 1 ? [] : ids;
+  }
+
+  // A polygon write the device has not confirmed, by text entity id. ESPHome
+  // rejects a bad polygon SILENTLY (it republishes the old one, which HA sees as
+  // no change), so the deadline is the only way to notice.
+  private _polyPending: Record<string, { text: string; timer: ReturnType<typeof setTimeout> }> = {};
+  private _polySeen: Record<string, string> = {};     // text id → state last adopted
+  polygonZoneError: Record<string, string> = {};      // text id → why the last write failed
+
+  // Adopt polygon-zone state. Runs on every state event, so an unchanged zone
+  // costs a string compare; `text.*` therefore needs no config-path rule.
+  private _syncPolygonZones(s: Sensor, states: Record<string, HassState>): void {
+    const refs = this.discBy[s.id]?.polygonZones ?? [];
+    const zl = this.zonesBy[s.id];
+    if (!zl || (!refs.length && !zl.polygon?.length)) return;
+    const arr = (zl.polygon ??= []);
+    if (arr.length > refs.length) arr.length = refs.length;
+    let changed = false;
+    for (let i = 0; i < refs.length; i++) {
+      const { textId, presenceId, name } = refs[i];
+      const fresh = !arr[i] || arr[i].name !== name;
+      if (fresh) arr[i] = { name, vertices: [], enabled: false, occupied: false };
+      const z = arr[i];
+      const occ = presenceId ? states[presenceId]?.state === 'on' : false;
+      if (occ !== z.occupied) { z.occupied = occ; changed = true; }
+      const text = states[textId]?.state;
+      const seenKey = `${s.id}|${textId}|${s.mirrorRaw ? 1 : 0}`;
+      const pend = this._polyPending[textId];
+      if (!fresh && !pend && this._polySeen[seenKey] === text) continue;
+      if (pend) {
+        if (text !== pend.text) continue;                 // still the pre-write value
+        clearTimeout(pend.timer); delete this._polyPending[textId];
+        delete this.polygonZoneError[textId];
+      }
+      if (!fresh && this.mmwaveSyncBlocked()) continue;   // retried on the next event
+      const raw = parsePolygonText(text);
+      const cached = s.zoneCache?.polygon?.[textId];
+      if (raw === null) {
+        // Not a polygon (offline / starting up): show the last known shape.
+        if (fresh && cached?.length) { z.vertices = mirrorX(cached, !!s.mirrorRaw); z.enabled = true; }
+        continue;
+      }
+      this._polySeen[seenKey] = text!;
+      z.enabled = raw.length > 0;
+      z.vertices = mirrorX(raw.length ? raw : cached ?? [], !!s.mirrorRaw);
+      if (raw.length && formatPolygonText(cached ?? []) !== formatPolygonText(raw)) this._cachePolygon(s, textId, raw);
+      changed = true;
+    }
+    if (changed) this.emitConfig();
+  }
+
+  private _cachePolygon(s: Sensor, textId: string, raw: Vec2[]): void {
+    const c = (s.zoneCache ??= { inclusion: [], filter: [] });
+    const by = (c.polygon ??= {});
+    if (raw.length) by[textId] = raw; else delete by[textId];
+    this.save({ undo: false });   // mirrors the device; undo could not push it back
+  }
+
+  // Store a polygon (sensor-local display frame) on the device. [] clears it.
+  savePolygonZone(s: Sensor, zi: number, verts: readonly Vec2[]): void {
+    const ref = this.discBy[s.id]?.polygonZones?.[zi];
+    const z = this.zonesBy[s.id]?.polygon?.[zi];
+    if (!ref || !z) return;
+    const raw = fitPolygonToDevice(mirrorX(verts, !!s.mirrorRaw));
+    if (raw.length && raw.length < POLYGON_MIN_POINTS) {
+      this.polygonZoneError[ref.textId] = `A zone needs at least ${POLYGON_MIN_POINTS} different points in front of the sensor.`;
+      this._readoptPolygon(s, ref.textId);
+      return;
+    }
+    z.vertices = mirrorX(raw, !!s.mirrorRaw);
+    z.enabled = raw.length > 0;
+    this._cachePolygon(s, ref.textId, raw);
+    this._writePolygonText(s, ref.textId, formatPolygonText(raw));
+    this.emitConfig();
+  }
+
+  // ESPHome has no per-zone switch: an empty polygon is "off". The shape stays in
+  // the cache so switching back on restores it.
+  private _setPolygonEnabled(s: Sensor, zi: number, on: boolean): void {
+    const ref = this.discBy[s.id]?.polygonZones?.[zi];
+    const z = this.zonesBy[s.id]?.polygon?.[zi];
+    if (!ref || !z) return;
+    const raw = s.zoneCache?.polygon?.[ref.textId] ?? [];
+    if (on && raw.length < POLYGON_MIN_POINTS) { this.emitConfig(); return; }   // nothing drawn yet
+    if (!on) this._cachePolygon(s, ref.textId, fitPolygonToDevice(mirrorX(z.vertices, !!s.mirrorRaw)));
+    z.enabled = on;
+    this._writePolygonText(s, ref.textId, on ? formatPolygonText(raw) : '');
+    this.emitConfig();
+  }
+
+  // After a `mirrorRaw` change: re-read every polygon into the new frame.
+  refreshPolygonZones(s: Sensor): void {
+    for (const r of this.discBy[s.id]?.polygonZones ?? []) this._readoptPolygon(s, r.textId);
+  }
+
+  // Is a target inside this polygon zone? Judged from the drawn dots, like the
+  // other zones, so the glow never disagrees with them; the device's own answer
+  // is used when it publishes no target positions at all.
+  polygonZoneLit(s: Sensor, z: Zone): boolean {
+    const t = this.discBy[s.id]?.targets[0];
+    if (t && !t.xy_id && !t.x_id) return z.occupied;
+    return (this.lerpBy[s.id] ?? []).some(l => l.active && pointInPolygon(l.cx, l.cy, z.vertices));
+  }
+
+  private _readoptPolygon(s: Sensor, textId: string): void {
+    for (const k of Object.keys(this._polySeen)) if (k.startsWith(`${s.id}|${textId}|`)) delete this._polySeen[k];
+    if (this.hass) this._syncPolygonZones(s, this.hass.states);
+    this.emitConfig();
+  }
+
+  private _writePolygonText(s: Sensor, textId: string, text: string): void {
+    const old = this._polyPending[textId];
+    if (old) clearTimeout(old.timer);
+    delete this._polyPending[textId];
+    delete this.polygonZoneError[textId];
+    if (!this.hass) return;
+    const fail = (why: string): void => {
+      if (this._disposed || this._polyPending[textId] !== mine) return;   // confirmed or superseded
+      clearTimeout(mine.timer);
+      delete this._polyPending[textId];
+      this.polygonZoneError[textId] = why;
+      this._readoptPolygon(s, textId);
+    };
+    const mine = { text, timer: setTimeout(() => fail('The sensor did not accept this shape, so its previous one is shown.'), 5000) };
+    this._polyPending[textId] = mine;
+    if (!old && this.hass.states[textId]?.state === text) {   // already so: HA will send no event
+      clearTimeout(mine.timer);
+      delete this._polyPending[textId];
+      return;
+    }
+    void this.hass.callService('text', 'set_value', { entity_id: textId, value: text }).then(r => {
+      if (r && r.success === false) fail('Home Assistant could not send this shape to the sensor.');
+    });
+  }
+
+  // ── Full-rate `xy` ─────────────────────────────────────────────────────────
+  // ESPHome throttles `xy` to 1/s; pressing `xy_unfiltered` lifts that for 10 s
+  // and it lapses by itself. Pressed only while someone is looking: the technical
+  // editor is open, or the sensor opted in and its floor is being drawn.
+  private _fastXyTimer: ReturnType<typeof setInterval> | null = null;
+  private _fastXyHeld = new Set<string>();
+  private _fastXyBtn: Record<string, { seen?: string; retryAt: number }> = {};
+  private _lastFrameAt = 0;                      // wall clock of the last drawn frame
+
+  holdFastXy(sensorId: string): void {
+    this._fastXyHeld.add(sensorId);
+    const btn = this.discBy[sensorId]?.fastXyButton;
+    if (btn && this._fastXyBtn[btn]) this._fastXyBtn[btn].retryAt = 0;   // opening the editor is a fresh try
+    this._fastXyTick();
+  }
+  releaseFastXy(sensorId: string): void { this._fastXyHeld.delete(sensorId); }
+
+  private _fastXyTick(): void {
+    if (!this.hass || this._disposed || this.isOffline || this.conn !== 'connected') return;
+    if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+    const now = Date.now();
+    const drawn = now - this._lastFrameAt < 3000;
+    const done = new Set<string>();
+    for (const s of this.floor().sensors) {
+      const btn = this.discBy[s.id]?.fastXyButton;
+      if (!s.deviceSlug || !btn || done.has(btn)) continue;
+      if (!this._fastXyHeld.has(s.id) && !(s.fastUpdates && drawn)) continue;
+      done.add(btn);
+      const rec = (this._fastXyBtn[btn] ??= { retryAt: 0 });
+      // A button's state is the time of its last press. If it moved since OUR last
+      // press, another screen is keeping this sensor fast — sit this one out.
+      const cur = this.hass.states[btn]?.state;
+      const others = rec.seen !== undefined && cur !== rec.seen;
+      rec.seen = cur;
+      if (others || now < rec.retryAt || cur === 'unavailable') continue;
+      const hass = this.hass;
+      void hass.callService('button', 'press', { entity_id: btn }).then(r => {
+        if (r && r.success === false) rec.retryAt = Date.now() + 60_000;
+        else rec.seen = hass.states[btn]?.state;
+      });
+    }
+  }
+
+  zoneEntityId(s: Sensor, prefix: ZonePrefix, zi: number, vi: number, axis: 'x' | 'y'): string | null {
     const d = this.discBy[s.id]; if (!d) return null;
     const slug = (prefix === 'iz' ? d.inclusionZoneSlugs : d.filterZoneSlugs)[zi];
     if (!slug) return null;
@@ -4341,6 +4549,7 @@ export class Planner extends EventTarget {
       }
     }
     if (cacheChanged) this.save();
+    this._syncPolygonZones(s, states);
     for (let i = 0; i < d.inclusionZoneSlugs.length && i < 3; i++) {
       const tcId = d.zoneTargetCount[i];
       const tc = tcId ? parseInt(states[tcId]?.state ?? '') : NaN;
@@ -4367,8 +4576,9 @@ export class Planner extends EventTarget {
   }
 
   // ── HA writes ───────────────────────────────────────────────────────────
-  setZoneEnabled(s: Sensor, prefix: 'iz' | 'fz', zi: number, enabled: boolean, enId: string | null): void {
-    const arr = prefix === 'iz' ? this.zonesBy[s.id].inclusion : this.zonesBy[s.id].filter;
+  setZoneEnabled(s: Sensor, prefix: ZonePrefix, zi: number, enabled: boolean, enId: string | null): void {
+    if (prefix === 'pz') { this._setPolygonEnabled(s, zi, enabled); return; }
+    const arr = zoneGroup(this.zonesBy[s.id], prefix);
     arr[zi].enabled = enabled;
     if (this.hass && enId && this.hass.states[enId]) {
       this.hass.callService('switch', enabled ? 'turn_on' : 'turn_off', { entity_id: enId });
@@ -4384,8 +4594,9 @@ export class Planner extends EventTarget {
     this.emitConfig();
   }
 
-  saveAllZoneVertices(s: Sensor, prefix: 'iz' | 'fz', zi: number, verts: Vec2[]): void {
-    const arr = prefix === 'iz' ? this.zonesBy[s.id].inclusion : this.zonesBy[s.id].filter;
+  saveAllZoneVertices(s: Sensor, prefix: ZonePrefix, zi: number, verts: Vec2[]): void {
+    if (prefix === 'pz') { this.savePolygonZone(s, zi, verts); return; }
+    const arr = zoneGroup(this.zonesBy[s.id], prefix);
     arr[zi].vertices = verts.filter(v => v.x !== 0 || v.y !== 0);
     for (let vi = 0; vi < 8; vi++) {
       const v = verts[vi] || { x: 0, y: 0 };
@@ -4399,8 +4610,14 @@ export class Planner extends EventTarget {
     this.emitConfig();
   }
 
-  saveZoneVertex(s: Sensor, prefix: 'iz' | 'fz', zi: number, vi: number, x: number, y: number): void {
-    const arr = prefix === 'iz' ? this.zonesBy[s.id].inclusion : this.zonesBy[s.id].filter;
+  saveZoneVertex(s: Sensor, prefix: ZonePrefix, zi: number, vi: number, x: number, y: number): void {
+    const arr = zoneGroup(this.zonesBy[s.id], prefix);
+    if (prefix === 'pz') {   // one text entity holds the whole polygon
+      const next = arr[zi].vertices.map(v => ({ ...v }));
+      next[vi] = { x, y };
+      this.savePolygonZone(s, zi, next);
+      return;
+    }
     while (arr[zi].vertices.length <= vi) arr[zi].vertices.push({ x: 0, y: 0 });
     arr[zi].vertices[vi] = { x, y };
     this.writeCoord(this.zoneEntityId(s, prefix, zi, vi, 'x'), x);
@@ -4438,6 +4655,7 @@ export class Planner extends EventTarget {
     delete this.targetPushBy[sensorId];
     delete this.izExpanded[sensorId];
     delete this.fzExpanded[sensorId];
+    delete this.pzExpanded[sensorId];
     delete this.editObject[sensorId];
     this.ensureLiveState(sensorId);
     this.save();
@@ -4462,7 +4680,7 @@ export class Planner extends EventTarget {
 
   private _runFullSyncForSensor(s: Sensor, states: Record<string, HassState>): void {
     if (!s.deviceSlug || this.mmwaveSyncBlocked()) return;
-    this.discBy[s.id] = this.disc.discoverForDevice(states, s.deviceSlug);
+    this.discBy[s.id] = this._discover(s, states);
     this.ensureLiveState(s.id);
     this._syncZonesObjects(s, states);
     this.emitConfig();
@@ -4736,7 +4954,7 @@ export class Planner extends EventTarget {
     if (this.store.activeSensorId) {
       const s = this.activeSensor();
       if (s && s.deviceSlug && this.hass) {
-        this.discBy[s.id] = this.disc.discoverForDevice(this.hass.states, s.deviceSlug);
+        this.discBy[s.id] = this._discover(s, this.hass.states);
         this.ensureLiveState(s.id);
         this._syncZonesObjects(s, this.hass.states);
       }
@@ -6312,6 +6530,11 @@ export class Planner extends EventTarget {
     this._entityRegName = regName;
     this._batteryResolve = {};        // invalidate cached resolutions
     this._batteryRegLoaded = true;
+    // Entities renamed off the device slug are only findable through the registry.
+    if (this.floor().sensors.some(s => s.deviceSlug)) {
+      this.disc.invalidate();
+      this._runFullSync(api.states);
+    }
     this.emitConfig();                // sidebar battery text + 2D badges re-render
   }
 
@@ -9744,10 +9967,23 @@ export class Planner extends EventTarget {
         const xId = useAvg ? d.avgX[i] : d.targets[i]?.x_id;
         const yId = useAvg ? d.avgY[i] : d.targets[i]?.y_id;
         const toMM = useAvg ? 1 : 10;
-        if (!xId || !yId) { lerp[i].active = false; continue; }
-        const x = this.stateMm(xId, toMM);
-        const y = this.stateMm(yId, toMM);
-        if (isNaN(x) || isNaN(y)) { lerp[i].active = false; continue; }
+        const xyId = d.targets[i]?.xy_id;
+        let x: number, y: number;
+        if (xyId && !useAvg && !(s.separateXY && xId && yId)) {
+          // One state = one radar frame, so X and Y always belong together.
+          const v = parseTargetXY(states[xyId]?.state);
+          if (!v) {
+            lerp[i].active = false;
+            push[i].seen = false; push[i].stamps.length = 0; push[i].lastAt = 0;
+            continue;
+          }
+          x = s.mirrorRaw ? -v.x : v.x; y = v.y;
+        } else {
+          if (!xId || !yId) { lerp[i].active = false; continue; }
+          x = this.stateMm(xId, toMM);
+          y = this.stateMm(yId, toMM);
+          if (isNaN(x) || isNaN(y)) { lerp[i].active = false; continue; }
+        }
         let active: boolean;
         if (d.targetActive[i]) active = states[d.targetActive[i]!]?.state === 'on';
         else                   active = (x !== 0 || y !== 0);
@@ -9805,6 +10041,7 @@ export class Planner extends EventTarget {
     if (last !== null && nowMs < last) return;
     const dt = last === null ? 0.016 : Math.min(0.1, (nowMs - last) / 1000);
     this._lastAdvanceMs = nowMs;
+    this._lastFrameAt = Date.now();
     this.stepLerp(dt);
     this.stepRobots(dt);
   }
@@ -10752,18 +10989,27 @@ export class Planner extends EventTarget {
 
   mmwaveDeviceEntities(s: Sensor): string[] {
     if (!s.deviceSlug) return [];
+    const ids = this._mmwaveRegistryEntities(s);
+    if (ids.length) return ids;
+    // Registry-less fallback.
+    const pfx = `_${s.deviceSlug}_`;
+    return Object.keys(this.hass?.states ?? {})
+      .filter(id => (`_${id.replace('.', '_')}_`).includes(pfx))
+      .sort();
+  }
+
+  private _mmwaveRegistryEntities(s: Sensor): string[] {
     const d = this.discBy[s.id];
-    const states = this.hass?.states ?? {};
     // Anchors: any id discovery resolved, plus the two canonical ones, so a
     // device whose presence entity is renamed still resolves via a target id.
     const anchors: string[] = [];
     if (d) {
       anchors.push(d.hasTarget ?? '', d.targetCount ?? '', d.sensorHeight ?? '',
                    d.mountAngle ?? '', d.procTime ?? '',
-                   d.targets[0]?.x_id ?? '', d.targets[0]?.y_id ?? '');
+                   d.targets[0]?.x_id ?? '', d.targets[0]?.y_id ?? '', d.targets[0]?.xy_id ?? '');
     }
     anchors.push(`binary_sensor.${s.deviceSlug}_presence`,
-                 `sensor.${s.deviceSlug}_target_1_x`);
+                 `sensor.${s.deviceSlug}_target_1_x`, `sensor.${s.deviceSlug}_target_1_xy`);
     // HA may split one radar across a parent and child devices, so take every
     // anchor's device plus its parent(s) and children (siblings only if anchored
     // — another child of the same node can be a different radar).
@@ -10774,12 +11020,7 @@ export class Planner extends EventTarget {
     }
     const ids = new Set<string>();
     for (const d of devIds) for (const id of this._deviceEntities[d] ?? []) ids.add(id);
-    if (ids.size) return [...ids].sort();
-    // Registry-less fallback.
-    const pfx = `_${s.deviceSlug}_`;
-    return Object.keys(states)
-      .filter(id => (`_${id.replace('.', '_')}_`).includes(pfx))
-      .sort();
+    return [...ids].sort();
   }
 
   // Friendly label for a generically-enumerated entity: HA's friendly_name if
@@ -10845,11 +11086,11 @@ export class Planner extends EventTarget {
   // for that zone for 3 s (the objWritePending window), exactly as object
   // halos already do for x/y.
   // Slot layout: 0..2 inclusion, 3..5 filter (see zoneFenceSlot).
-  zoneFenceSlot(prefix: 'iz' | 'fz', zi: number): number {
+  zoneFenceSlot(prefix: ZonePrefix, zi: number): number {
     return (prefix === 'iz' ? 0 : 3) + zi;
   }
 
-  fenceZoneWrite(sensorId: string, prefix: 'iz' | 'fz', zi: number): void {
+  fenceZoneWrite(sensorId: string, prefix: ZonePrefix, zi: number): void {
     this.ensureLiveState(sensorId);
     const slot = this.zoneFenceSlot(prefix, zi);
     if (slot < 0 || slot > 5) return;
@@ -10862,7 +11103,7 @@ export class Planner extends EventTarget {
     }, 3000);
   }
 
-  zoneWriteFenced(sensorId: string, prefix: 'iz' | 'fz', zi: number): boolean {
+  zoneWriteFenced(sensorId: string, prefix: ZonePrefix, zi: number): boolean {
     return this.zoneWritePending[sensorId]?.[this.zoneFenceSlot(prefix, zi)] === true;
   }
 

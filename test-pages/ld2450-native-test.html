@@ -1,0 +1,306 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>LD2450NATIVE …</title>
+<style>body{margin:0;background:#0d1116;color:#cfd8dc;font:13px/1.5 sans-serif;padding:14px}
+.pass{color:#69f0ae}.fail{color:#ff5252}#mount{position:absolute;left:0;top:0;width:260px}</style>
+<div id="summary">Running…</div><div id="rows"></div><div id="mount"></div>
+<!-- ESPHome's built-in ld2450 entities (xy sensors, polygon zones, xy_unfiltered)
+     through the REAL Planner, mmWave editor, sidebar and 2D canvas, against a
+     simulated device that validates polygons the way polygon.cpp does.
+     Harness build (from repo root):
+       T=$(mktemp -d); cp -r src/* "$T"/; cp tsconfig.json "$T"/
+       cp test-pages/fake-avatar-store.ts "$T"/avatar-store.ts
+       printf "export { Planner } from '../planner.js';\nexport { injectSharedStyles } from '../styles.js';\nexport * from '../ld2450-native.js';\nexport { SensorDiscovery, semanticEntityIds } from '../sensor-discovery.js';\nexport * from '../canvas-interact.js';\nexport { hitVertexOrZone } from '../canvas-hit.js';\nexport { drawAll, computeView } from '../canvas-render.js';\nimport './mmwave-editor.js';\nimport './sidebar.js';\n" > "$T"/ui/n-entry.ts
+       npx esbuild "$T"/ui/n-entry.ts --bundle --format=esm --tsconfig="$T"/tsconfig.json \
+         --alias:lit=$PWD/node_modules/lit/index.js \
+         --alias:lit/decorators.js=$PWD/node_modules/lit/decorators.js \
+         --outfile="$H"/native.mod.js
+-->
+<script type="module">
+  const M = await import('./native.mod.js?v=' + Date.now());
+  const { Planner, SensorDiscovery } = M;
+  M.injectSharedStyles();
+  const results = [];
+  const ok = (name, cond, extra = '') => results.push({ name, pass: !!cond, extra: String(extra) });
+  const eq = (name, a, b) => ok(name, JSON.stringify(a) === JSON.stringify(b), JSON.stringify(a));
+  const sleep = ms => new Promise(r => setTimeout(r, ms));
+  const clone = x => JSON.parse(JSON.stringify(x));
+  const st = (state, attributes = {}) => ({ state: String(state), attributes });
+  // Copied from esphome/components/ld2450/text.py (POLYGON_PATTERN).
+  const PATTERN = String.raw`^ *$|^ *-?\d{1,4} *, *\d{1,4} *(; *-?\d{1,4} *, *\d{1,4} *){2,22};? *$`;
+  const txt = s => st(s, { min: 0, max: 255, mode: 'text', pattern: PATTERN });
+  const occ = s => st(s, { device_class: 'occupancy' });
+  const SQ = '-1000,500;1000,500;1000,2500;-1000,2500';
+
+  function device() {
+    const s = {
+      'binary_sensor.den_presence': occ('on'),
+      'text.den_couch_zone_polygon': txt(SQ), 'binary_sensor.den_couch_occupied': occ('off'),
+      'text.den_desk_zone_polygon': txt(''), 'binary_sensor.den_desk_occupied': occ('unknown'),
+      'text.den_wifi_note': st('hi', { min: 0, max: 255, pattern: '^[a-z]*$' }),
+      'button.den_xy_unfiltered': st('2026-01-01T00:00:00+00:00', { icon: 'mdi:filter-off' }),
+      'button.den_restart': st('unknown'),
+    };
+    for (let t = 1; t <= 3; t++) {
+      s[`sensor.den_target_${t}_xy`] = st('NA');
+      s[`sensor.den_target_${t}_x`] = st('0', { unit_of_measurement: 'mm' });
+      s[`sensor.den_target_${t}_y`] = st('0', { unit_of_measurement: 'mm' });
+    }
+    return s;
+  }
+
+  class Ha {
+    constructor(states) { this.states = states; this.calls = []; this._s = []; this._c = []; this.map = new Map(); this.registry = []; this.press = true; }
+    connect() { this._c.forEach(f => f('connected')); this._s.forEach(f => f(this.states)); }
+    onState(f) { this._s.push(f); } onConn(f) { this._c.push(f); }
+    set(id, state) { this.states[id] = { ...(this.states[id] ?? { attributes: {} }), state: String(state) }; this._s.forEach(f => f(this.states, id)); }
+    async callService(domain, service, data) {
+      this.calls.push({ at: Date.now(), domain, service, data: clone(data) });
+      if (domain === 'text') {
+        if (this.haDown) return { success: false };
+        await sleep(30);
+        // Polygon::parse: empty, or 3–23 points all inside the radar area.
+        const pts = data.value === '' ? [] : data.value.split(';').map(q => q.split(',').map(Number));
+        const good = !this.stubborn && (pts.length === 0 || (pts.length >= 3 && pts.length <= 23
+          && pts.every(([x, y]) => Math.abs(x) <= 4860 && y >= 0 && y <= 7560)));
+        if (good) this.set(data.entity_id, data.value);   // a rejected one republishes: no HA event
+      }
+      if (domain === 'button') {
+        if (!this.press) return { success: false };
+        this.set(data.entity_id, new Date().toISOString());
+      }
+      return { success: true };
+    }
+    async callServiceWithResponse() { return null; } async getHistory() { return {}; }
+    async getWeatherForecasts() { return null; } async getCalendarEvents() { return []; }
+    async getDevices() { return []; } async getEntityRegistry() { return clone(this.registry); }
+    async getFloorRegistry() { return []; } async getAreaRegistry() { return []; }
+    async updateEntityRegistry() { return true; } async listRepairsIssues() { return []; }
+    async subscribePersistentNotifications() { return () => {}; } async subscribeMqtt() { return () => {}; }
+    async publishMqtt() {} async refreshStates() {}
+    async getUserData(k) { return this.map.has(k) ? clone(this.map.get(k)) : null; }
+    async setUserData(k, v) { this.map.set(k, clone(v)); return true; }
+    of(d) { return this.calls.filter(c => c.domain === d); }
+  }
+  async function boot(states, sensor = {}, registry = []) {
+    localStorage.clear();
+    const ha = new Ha(states); ha.registry = registry;
+    ha.map.set('diorama-configs', { version: 1, activeId: 'c', configs: [{ id: 'c', name: 'C', updatedAt: 1 }] });
+    ha.map.set('diorama-cfg-c', { v: 2, currentFloorId: 'f', activeSensorId: 'a', coverage: true, imperial: false,
+      floors: [{ id: 'f', name: 'F', w: 8000, d: 8000, walls: [], furniture: [], lights: [], switches: [], motionSensors: [],
+        doors: [], windows: [], rooms: [], bg: null,
+        sensors: [{ id: 'a', x: 4000, y: 1000, heading: 0, fov: 120, range: 6000, label: 'Den', deviceSlug: 'den', ...sensor }] }] });
+    const p = new Planner(); p.connectWith(ha);
+    for (let i = 0; i < 300 && !(p.configIndex && p.floor()?.sensors?.[0]?.id === 'a'); i++) await sleep(5);
+    await sleep(50); await p.scanBatteryRegistry();
+    // The cached store can stand in before HA's copy lands and resets live state.
+    for (let i = 0; i < 20; i++) { await sleep(20); ha._s.forEach(f => f(ha.states)); }
+    return { p, ha, s: p.floor().sensors[0] };
+  }
+  const slot = (p, i = 0) => { p.updateLerpGoals(); const l = p.lerpBy.a[i]; return l.active ? [l.tx, l.ty] : null; };
+
+  try {
+    // ── 1 formats ──────────────────────────────────────────────────────────
+    eq('1a xy', M.parseTargetXY('-782,1713'), { x: -782, y: 1713 });
+    ok('1b no target / no link / junk → null', ['NA', 'unknown', 'unavailable', '', '12', '1,2,3', '1.5,2', undefined].every(v => M.parseTargetXY(v) === null));
+    eq('1c polygon', M.parsePolygonText(' 0,0 ; 10,0;10,10; ')?.length, 3);
+    eq('1d empty = zone off', M.parsePolygonText(''), []);
+    ok('1e unavailable / 2 points are NOT "off"', M.parsePolygonText('unavailable') === null && M.parsePolygonText('1,1;2,2') === null);
+    eq('1f fit clamps, rounds, drops repeats', M.fitPolygonToDevice([{ x: -9000, y: -5 }, { x: -9000, y: -9 }, { x: 1.4, y: 9000 }, { x: 10, y: 10 }, { x: -4860, y: 0 }]),
+      [{ x: -4860, y: 0 }, { x: 1, y: 7560 }, { x: 10, y: 10 }]);
+    const many = Array.from({ length: 40 }, (_, i) => ({ x: -4860, y: 7000 + i }));
+    ok('1g 23 longest points fit HA\'s 255 characters', M.formatPolygonText(M.fitPolygonToDevice(many)).length <= 255 && M.fitPolygonToDevice(many).length === 23);
+    ok('1h what we write passes ESPHome\'s own pattern', [many, [{ x: 0, y: 0 }, { x: -1, y: 5 }, { x: 5, y: 5 }]].every(v => new RegExp(PATTERN).test(M.formatPolygonText(M.fitPolygonToDevice(v)))));
+
+    // ── 2 discovery ────────────────────────────────────────────────────────
+    const D = () => new SensorDiscovery();
+    let d = D().discoverForDevice(device(), 'den');
+    eq('2a zones paired by name, ordinary text ignored', d.polygonZones, [
+      { textId: 'text.den_couch_zone_polygon', presenceId: 'binary_sensor.den_couch_occupied', name: 'Couch Zone' },
+      { textId: 'text.den_desk_zone_polygon', presenceId: 'binary_sensor.den_desk_occupied', name: 'Desk Zone' }]);
+    ok('2b xy + button', d.targets[2].xy_id === 'sensor.den_target_3_xy' && d.fastXyButton === 'button.den_xy_unfiltered');
+    eq('2c a device with ONLY xy sensors is bindable', D().listDevices({ 'sensor.hall_target_1_xy': st('NA') }), ['hall']);
+    const two = { ...device(), 'sensor.den_east_target_1_xy': st('NA'), 'text.den_east_door_zone': txt(SQ), 'button.den_east_xy_unfiltered': st('x') };
+    d = D().discoverForDevice(two, 'den');
+    ok('2d a longer device slug keeps its own zones', d.polygonZones.length === 2 && d.fastXyButton === 'button.den_xy_unfiltered'
+      && D().discoverForDevice(two, 'den_east').polygonZones.length === 1);
+    const amb = { 'text.den_bed_zone': txt(''), 'binary_sensor.den_bed_left': occ('off'), 'binary_sensor.den_bed_right': occ('off') };
+    ok('2e a tie stays unpaired', D().discoverForDevice(amb, 'den').polygonZones[0].presenceId === null);
+    const near = { 'text.den_couch_zone': txt(''), 'text.den_couch_left_zone': txt(''), 'binary_sensor.den_couch_left_occupied': occ('off'), 'binary_sensor.den_couch_occupied': occ('off') };
+    eq('2f exact words beat overlap', D().discoverForDevice(near, 'den').polygonZones.map(z => z.presenceId), ['binary_sensor.den_couch_left_occupied', 'binary_sensor.den_couch_occupied']);
+    const sem = M.semanticEntityIds(D().discoverForDevice(device(), 'den'));
+    ok('2g not repeated in the generic list', ['sensor.den_target_1_xy', 'text.den_couch_zone_polygon', 'button.den_xy_unfiltered'].every(i => sem.has(i)) && !sem.has('text.den_wifi_note'));
+
+    // ── 3 targets ──────────────────────────────────────────────────────────
+    let { p, ha, s } = await boot(device());
+    ha.set('sensor.den_target_1_xy', '500,2000');
+    eq('3a xy read', slot(p), [500, 2000]);
+    // ESPHome sends X and Y separately: X has moved, Y has not arrived yet.
+    ha.set('sensor.den_target_1_x', '-1500');
+    eq('3b separate X / Y are ignored: no mixed frame', slot(p), [500, 2000]);
+    ha.set('sensor.den_target_1_xy', '0,1200');
+    eq('3c X = 0 is a real position', slot(p), [0, 1200]);
+    ha.set('sensor.den_target_1_xy', 'NA');
+    eq('3d NA clears at once', slot(p), null);
+    ha.set('sensor.den_target_1_xy', '500,2000'); s.mirrorRaw = true;
+    eq('3e upside down mirrors', slot(p), [-500, 2000]);
+    s.separateXY = true; ha.set('sensor.den_target_1_y', '3000');
+    eq('3f separate X / Y on request, not mirrored', slot(p), [-1500, 3000]);
+    delete s.separateXY; delete s.mirrorRaw; p.refreshPolygonZones(s);
+    {
+      const old = device(); for (const k of Object.keys(old)) if (k.endsWith('_xy')) delete old[k];
+      old['sensor.den_target_1_x'].state = '700'; old['sensor.den_target_1_y'].state = '900';
+      const b = await boot(old);
+      eq('3g firmware without xy still reads X / Y', slot(b.p), [700, 900]);
+      b.p.dispose();
+      const avg = { ...device(), 'sensor.den_t1_avg_x': st('111', { unit_of_measurement: 'mm' }), 'sensor.den_t1_avg_y': st('222', { unit_of_measurement: 'mm' }) };
+      const c = await boot(avg);
+      eq('3h custom firmware\'s averaged position keeps priority', slot(c.p), [111, 222]);
+      c.p.dispose();
+    }
+
+    // ── 4 zones: read ──────────────────────────────────────────────────────
+    const z = () => p.zonesBy.a.polygon;
+    ok('4a couch on with 4 points, desk off', z()[0].enabled && z()[0].vertices.length === 4 && !z()[1].enabled);
+    const rev = p.configRev;
+    for (let i = 0; i < 20; i++) ha.set('sensor.den_target_2_xy', `${i},1000`);
+    ok('4b target traffic does not bump configRev', p.configRev === rev, p.configRev - rev);
+    ha.set('text.den_couch_zone_polygon', '0,0;800,0;800,900');
+    ok('4c an edit from elsewhere is adopted; (0,0) is a real point', z()[0].vertices.length === 3 && z()[0].vertices[0].x === 0 && p.configRev > rev);
+    ha.set('text.den_couch_zone_polygon', 'unavailable');
+    ok('4d offline keeps the shape', z()[0].enabled && z()[0].vertices.length === 3);
+    ha.set('text.den_couch_zone_polygon', SQ);
+    ha.set('binary_sensor.den_couch_occupied', 'on');
+    ok('4e device occupancy', z()[0].occupied && !z()[1].occupied);
+    ha.set('sensor.den_target_1_xy', '0,1500'); p.updateLerpGoals(); Object.assign(p.lerpBy.a[0], { cx: 0, cy: 1500 });
+    const lit = p.polygonZoneLit(s, z()[0]); Object.assign(p.lerpBy.a[0], { cx: 0, cy: 5000 });
+    ok('4f glow follows the drawn dot', lit && !p.polygonZoneLit(s, { ...z()[0] }) || p.lerpBy.a[1].active, lit);
+
+    // ── 5 zones: write ─────────────────────────────────────────────────────
+    ha.calls.length = 0;
+    p.saveAllZoneVertices(s, 'pz', 1, [{ x: 0, y: 0 }, { x: 1000.4, y: 0 }, { x: 1000, y: -200 }, { x: 9000, y: 1000 }]);
+    eq('5a one text write, clamped', ha.of('text').map(c => c.data), [{ entity_id: 'text.den_desk_zone_polygon', value: '0,0;1000,0;4860,1000' }]);
+    ok('5b no number writes', ha.of('number').length === 0);
+    ha.set('sensor.den_target_3_xy', '1,1');
+    ok('5c an event before the echo does not revert it', z()[1].enabled && z()[1].vertices.length === 3);
+    await sleep(60);
+    ok('5d confirmed, no error', ha.states['text.den_desk_zone_polygon'].state === '0,0;1000,0;4860,1000' && !p.polygonZoneError['text.den_desk_zone_polygon']);
+    p.setZoneEnabled(s, 'pz', 1, false, null); await sleep(60);
+    ok('5e off = empty on the device, shape kept', ha.states['text.den_desk_zone_polygon'].state === '' && !z()[1].enabled && z()[1].vertices.length === 3);
+    p.setZoneEnabled(s, 'pz', 1, true, null); await sleep(60);
+    eq('5f on restores it', ha.states['text.den_desk_zone_polygon'].state, '0,0;1000,0;4860,1000');
+    ha.stubborn = true;
+    p.savePolygonZone(s, 0, [{ x: 0, y: 100 }, { x: 500, y: 100 }, { x: 500, y: 600 }]);
+    await sleep(200); const during = z()[0].vertices.length;
+    await sleep(5200);
+    ok('5g silently rejected → device shape back + message', during === 3 && z()[0].vertices.length === 4 && /did not accept/.test(p.polygonZoneError['text.den_couch_zone_polygon'] ?? ''));
+    ha.stubborn = false; ha.haDown = true;
+    p.savePolygonZone(s, 0, [{ x: 0, y: 100 }, { x: 500, y: 100 }, { x: 500, y: 600 }]); await sleep(40);
+    ok('5h failed call → restored at once', z()[0].vertices.length === 4 && /could not send/.test(p.polygonZoneError['text.den_couch_zone_polygon'] ?? ''));
+    ha.haDown = false; ha.calls.length = 0;
+    p.savePolygonZone(s, 0, [{ x: 0, y: -1 }, { x: 0, y: -900 }, { x: 5, y: 10 }]);
+    ok('5i a shape behind the sensor is refused, not sent', ha.of('text').length === 0 && z()[0].vertices.length === 4);
+    // A → B → A before the first echo: the device must end on A.
+    const A = ha.states['text.den_couch_zone_polygon'].state;
+    p.savePolygonZone(s, 0, [{ x: 0, y: 100 }, { x: 500, y: 100 }, { x: 500, y: 600 }]);
+    p.savePolygonZone(s, 0, M.parsePolygonText(A)); await sleep(120);
+    ok('5j edit and undo it quickly ends on the last shape', ha.states['text.den_couch_zone_polygon'].state === A && z()[0].vertices.length === 4 && !p.polygonZoneError['text.den_couch_zone_polygon']);
+    p.savePolygonZone(s, 1, []); await sleep(60);
+    ok('5k clear forgets the shape', !z()[1].enabled && z()[1].vertices.length === 0 && !s.zoneCache.polygon['text.den_desk_zone_polygon']);
+    s.mirrorRaw = true; p.refreshPolygonZones(s);
+    p.savePolygonZone(s, 1, [{ x: 100, y: 100 }, { x: 900, y: 100 }, { x: 900, y: 800 }]); await sleep(60);
+    ok('5l mirrored: drawn right, stored left', ha.states['text.den_desk_zone_polygon'].state === '-100,100;-900,100;-900,800' && z()[1].vertices[0].x === 100);
+    delete s.mirrorRaw; p.refreshPolygonZones(s);
+    eq('5m un-mirroring re-reads it', z()[1].vertices[0].x, -100);
+
+    // ── 6 fast updates ─────────────────────────────────────────────────────
+    const presses = () => ha.of('button').length;
+    ha.calls.length = 0; await sleep(9000);
+    ok('6a nobody looking → never pressed', presses() === 0, presses());
+    p.holdFastXy('a'); const t0 = Date.now(); await sleep(16100);
+    const at = ha.of('button').map(c => c.at); const gaps = at.slice(1).map((v, i) => v - at[i]);
+    ok('6b editor open → pressed at once and never 10 s apart', at[0] - t0 < 50 && at.length >= 4 && Math.max(...gaps) < 9000, at.map(v => v - t0));
+    p.releaseFastXy('a'); const n0 = presses(); await sleep(9000);
+    ok('6c editor closed → stops', presses() === n0);
+    s.fastUpdates = true; await sleep(9000);
+    ok('6d opted in but nothing drawn → not pressed', presses() === n0);
+    let f = 0; const raf = setInterval(() => p.advanceFrame(++f * 100), 100); await sleep(9000);
+    ok('6e opted in + on screen → pressed', presses() > n0, presses() - n0);
+    ha.calls.length = 0;
+    const other = setInterval(() => ha.set('button.den_xy_unfiltered', 'other' + Date.now()), 3000);
+    await sleep(17000); clearInterval(other);
+    ok('6f another screen pressing → this one stays quiet', presses() <= 1, presses());
+    ha.press = false; ha.calls.length = 0; await sleep(26000);
+    ok('6g a failing button backs off', presses() >= 1 && presses() <= 2, presses());
+    clearInterval(raf); ha.press = true; delete s.fastUpdates;
+
+    // ── 7 canvas ───────────────────────────────────────────────────────────
+    ha.set('text.den_couch_zone_polygon', SQ);
+    const cv = document.createElement('canvas'); cv.width = cv.height = 800; cv.style.cssText = 'width:800px;height:800px;position:fixed;left:0;top:0';
+    document.body.appendChild(cv);
+    p.setView('2d'); p.setTool('select'); p.store.activeSensorId = 'a';
+    const view = M.computeView(cv, 8000, 8000, null, 1);
+    p.zoneExpanded('a', 'pz').add(0);
+    const corner = { x: 4000 - 1000, y: 1000 + 500 };
+    eq('7a the vertex handle hits', (h => h && [h.kind, h.prefix, h.zi, h.vi])(M.hitVertexOrZone(p, view, corner)), ['vert', 'pz', 0, 0]);
+    const r = cv.getBoundingClientRect(), dpr = devicePixelRatio || 1;
+    const ev = (x, y) => ({ clientX: r.left + (view.ox + x * view.scale) / (cv.width / r.width), clientY: r.top + (view.oy - y * view.scale) / (cv.width / r.width), button: 0, buttons: 1, preventDefault() {}, stopPropagation() {} });
+    const back = M.hitVertexOrZone(p, view, corner); ha.calls.length = 0;
+    M.onCanvasMouseDown(p, cv, view, ev(corner.x, corner.y));
+    const dk = p.drag?.kind + p.drag?.prefix;
+    M.onCanvasMouseMove(p, cv, view, ev(corner.x - 600, corner.y + 200));
+    ok('7b nothing written mid-drag', ha.of('text').length === 0);
+    M.onCanvasMouseUp(p, cv, ev(corner.x - 600, corner.y + 200)); await sleep(60);
+    ok('7c dragging a corner writes the polygon once', dk === 'vertpz' && ha.of('text').length === 1 && ha.states['text.den_couch_zone_polygon'].state !== SQ
+      && ha.states['text.den_couch_zone_polygon'].state.endsWith('1000,500;1000,2500;-1000,2500'), dk + ' ' + ha.states['text.den_couch_zone_polygon'].state);
+    M.startZoneEdit(p, 'a', 'pz', 1); p.editZone.verts = []; 
+    for (let i = 0; i < 30; i++) M.onCanvasClick(p, cv, view, ev(1000 + i * 200, 3000 + (i % 2) * 900));
+    ok('7d drawing stops at 23 points', p.editZone.verts.length === 23, p.editZone.verts.length);
+    M.finishZoneEdit(p); await sleep(60);
+    eq('7e drawn zone stored', M.parsePolygonText(ha.states['text.den_desk_zone_polygon'].state)?.length, 23);
+    ha.set('text.den_couch_zone_polygon', SQ);
+    const g = cv.getContext('2d'); M.drawAll(g, p, view, null);
+    const px = (x, y) => [...g.getImageData(view.ox + x * view.scale, view.oy - y * view.scale, 1, 1).data];
+    const inside = px(4000 + 500, 1000 + 800), outside = px(4000 + 500, 1000 + 6500);
+    ok('7f painted', inside[1] > outside[1] + 5, inside + ' / ' + outside);
+    cv.remove();
+
+    // ── 8 editor + sidebar ─────────────────────────────────────────────────
+    const el = document.createElement('diorama-mmwave-editor'); el.planner = p; document.getElementById('mount').append(el);
+    await el.updateComplete; ha.calls.length = 0; el.show('a'); await el.updateComplete;
+    ok('8a opening the editor asks for full rate', presses() === 1, presses());
+    el.querySelector('[data-pane=zones]').click(); await el.updateComplete;
+    ok('8b lists both zones, no empty custom sections', el.querySelectorAll('[data-zone-row^=pz]').length === 2 && !/Inclusion zones/.test(el.textContent));
+    el.querySelector('[data-zone-row=pz0]').click(); await el.updateComplete; ha.calls.length = 0;
+    const inp = el.querySelector('[data-vx="0"]'); inp.value = '-1200'; inp.dispatchEvent(new Event('change')); await sleep(60);
+    eq('8c typed coordinate stored', ha.states['text.den_couch_zone_polygon'].state, '-1200,500;1000,500;1000,2500;-1000,2500');
+    ok('8d 23-point limit shown', /\(4\/23\)/.test(el.textContent));
+    el.querySelector('.mmw-x').click(); await el.updateComplete; ha.calls.length = 0; await sleep(9000);
+    ok('8e closing it stops the full rate', presses() === 0);
+    const sb = document.createElement('diorama-sidebar'); sb.planner = p; document.getElementById('mount').append(sb); await sb.updateComplete; await sleep(50);
+    ok('8f sidebar: zones + three options, no "Loading"', /Polygon Zones/.test(sb.textContent) && /Couch Zone/.test(sb.textContent)
+      && sb.querySelectorAll('[data-native-flag]').length === 3 && !/Loading entities|Averaged/.test(sb.textContent), sb.querySelectorAll('[data-native-flag]').length);
+    p.dispose();
+
+    // ── 9 reload, renamed entities, unbinding ──────────────────────────────
+    {
+      const off = device(); off['text.den_couch_zone_polygon'].state = 'unavailable';
+      const b = await boot(off, { zoneCache: { inclusion: [], filter: [], polygon: { 'text.den_couch_zone_polygon': [{ x: 1, y: 1 }, { x: 9, y: 1 }, { x: 9, y: 9 }] } } });
+      ok('9a a reload with the sensor offline shows the saved shape', b.p.zonesBy.a.polygon[0].vertices.length === 3 && b.p.zonesBy.a.polygon[0].enabled);
+      b.p.bindSensor('a', null);
+      ok('9b unbinding clears it', !b.p.zonesBy.a.polygon?.length && !b.s.zoneCache);
+      b.p.dispose();
+      const ren = { 'sensor.den_target_1_xy': st('5,500'), 'text.my_sofa_area': txt(SQ), 'button.sofa_boost': st('x', { icon: 'mdi:filter-off' }), 'text.elsewhere_zone': txt(SQ) };
+      const c = await boot(ren, {}, ['sensor.den_target_1_xy', 'text.my_sofa_area', 'button.sofa_boost'].map(entity_id => ({ entity_id, device_id: 'D' })).concat({ entity_id: 'text.elsewhere_zone', device_id: 'E' }));
+      const cd = c.p.discBy.a;
+      ok('9c renamed entities found through the registry, other devices\' are not', cd.polygonZones.length === 1 && cd.polygonZones[0].textId === 'text.my_sofa_area' && cd.fastXyButton === 'button.sofa_boost' && c.p.zonesBy.a.polygon[0].vertices.length === 4);
+      c.p.dispose();
+    }
+  } catch (e) { ok('EXCEPTION ' + (e?.stack ?? e), false); }
+
+  const n = results.filter(r => r.pass).length;
+  document.getElementById('rows').innerHTML = results.map(r => `<div class="${r.pass ? 'pass' : 'fail'}">${r.pass ? 'PASS' : 'FAIL'} ${r.name} <small>${r.extra.replace(/</g, '&lt;')}</small></div>`).join('');
+  const fails = results.filter(r => !r.pass).map(r => `${r.name} [${r.extra}]`).join(' ;; ');
+  document.title = `LD2450NATIVE ${n === results.length ? 'PASS' : 'FAIL'} ${n}/${results.length}${fails ? ' ' + fails : ''}`;
+  document.getElementById('summary').textContent = document.title;
+</script>

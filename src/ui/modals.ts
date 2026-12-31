@@ -17,6 +17,7 @@ import type { VehicleModelDef, VehiclePackDef } from '../vehicles.js';
 import { VEHICLE_PACK_MANIFEST } from '../vehicle-packs/manifest.js';
 import { listActiveVehiclePacks, resolveVehicleDef } from '../vehicles.js';
 import type { Planner } from '../planner.js';
+import { zoneGroup } from '../ld2450-native.js';
 import type { GroundKind, Floor, HassState, WeatherConfig, DemoWeatherConfig, WeatherEffectKey, ScenePreset, FloorTexKind, MqttBridgeConfig, BgTextEntry, BgTextEntryMode, HeatmapConfig, CompassConfig } from '../types.js';
 import { resolveNorth } from '../compass.js';
 import { KEYBIND_ACTIONS, resolveKeybind, keybindConflict, keybindDef, keyLabel,
@@ -121,8 +122,7 @@ export class ZoneEditBar extends LitElement {
     const ez = this.planner.editZone;
     if (!ez) return nothing;
     const s = this.planner.floor().sensors.find(x => x.id === ez.sensorId);
-    const zone = s ? (ez.prefix === 'iz' ? this.planner.zonesBy[s.id].inclusion
-                                          : this.planner.zonesBy[s.id].filter)[ez.zi] : null;
+    const zone = s ? zoneGroup(this.planner.zonesBy[s.id], ez.prefix)[ez.zi] : null;
     const msg = `${s?.label || 'Sensor'} / ${zone?.name || ez.prefix + ez.zi}: ${ez.verts.length} pt — click to add, dbl-click to finish`;
     return html`
       <div style="position:absolute;top:12px;left:50%;transform:translateX(-50%);display:flex;

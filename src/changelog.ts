@@ -22,6 +22,16 @@ export interface ChangelogEntry {
 export const CHANGELOG_DISPLAY_COUNT = 10;
 
 export const CHANGELOG: ChangelogEntry[] = [
+  // DRAFT — bump package.json + tag when cutting v0.68.0
+  {
+    version: 'v0.68.0', name: 'same frame', date: '2026-12-31',
+    notes: [
+      'ESPHome\'s built-in LD2450 component: the new combined XY sensors are used automatically, so a figure no longer flashes up where nobody was because X and Y arrived apart',
+      'ESPHome polygon zones (up to 23 corners, checked on the sensor itself) can be drawn and edited like any other zone, in 2D, 3D and the technical editor',
+      'Smoother tracking: the technical editor asks these sensors for about 10 positions a second while it is open; a per-sensor option does the same whenever the floor is on screen',
+      'New option for sensors mounted upside down',
+    ],
+  },
   {
     version: 'v0.67.2', name: 'loose ends', date: '2026-12-31',
     notes: [

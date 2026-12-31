@@ -3,11 +3,12 @@ import { property, state } from 'lit/decorators.js';
 import { customElement } from './define.js';
 import { localToWorld, sensorColor } from '../geometry.js';
 import {
-  MAX_ZONE_VERTICES, deviceControlKind, semanticEntityIds,
+  MAX_ZONE_VERTICES, deviceControlKind, semanticEntityIds, zoneMaxVertices,
   trimZoneVertices, padZoneVertices,
 } from '../sensor-discovery.js';
 import type { Planner } from '../planner.js';
-import type { DiscoveredDevice, HassState, Sensor, Vec2, Zone } from '../types.js';
+import { zoneGroup } from '../ld2450-native.js';
+import type { DiscoveredDevice, HassState, Sensor, Vec2, Zone, ZonePrefix } from '../types.js';
 
 type Pane = 'targets' | 'zones' | 'objects' | 'device' | 'diag';
 
@@ -18,6 +19,11 @@ const PANES: Array<[Pane, string]> = [
   ['device', 'Device settings'],
   ['diag', 'Diagnostics'],
 ];
+
+// The polygon as the device stores it: the (0,0)-ends-here rule is the custom
+// firmware's; for an ESPHome polygon zone (0,0) is an ordinary point.
+const storedVerts = (prefix: ZonePrefix, v: readonly Vec2[]): Vec2[] =>
+  prefix === 'pz' ? [...v] : trimZoneVertices(v);
 
 const TARGET_COLORS = ['#4fc3f7', '#81c784', '#ffb74d'];
 const OBJECT_ICONS = ['📍', '💺', '🖥', '🚪', '🛋', '🪑', '🛏', '📺', '🚿', '📦', '🪴', '🗑', '🖨', '🛒', '🚗', '🐕'];
@@ -62,7 +68,7 @@ export class MmwaveEditor extends LitElement {
   @state() private _sensorId = '';
   @state() private _pane: Pane = 'targets';
   /** Which polygon the canvas is editing: null = none selected. */
-  @state() private _zoneSel: { prefix: 'iz' | 'fz'; zi: number } | null = null;
+  @state() private _zoneSel: { prefix: ZonePrefix; zi: number } | null = null;
   @state() private _objSel: number | null = null;
   /** px per mm on the sensor-local canvas. 0 = not yet fitted. */
   @state() private _zoom = 0;
@@ -71,7 +77,7 @@ export class MmwaveEditor extends LitElement {
   // In-flight canvas drag. `verts` is a LOCAL working copy — the store/device
   // only sees it on release.
   private _drag:
-    | { kind: 'vert'; prefix: 'iz' | 'fz'; zi: number; vi: number; verts: Vec2[] }
+    | { kind: 'vert'; prefix: ZonePrefix; zi: number; vi: number; verts: Vec2[] }
     | { kind: 'halo'; oi: number }
     | { kind: 'pan'; startPx: Vec2; startPan: Vec2 }
     | null = null;
@@ -88,10 +94,12 @@ export class MmwaveEditor extends LitElement {
     this.planner.removeEventListener('config', this._tick);
     this.planner.removeEventListener('live', this._tick);
     this._releaseEditGate();
+    this.planner.releaseFastXy(this._sensorId);
   }
   private _tick = () => { if (this.open) this.requestUpdate(); };
 
   show(sensorId: string): void {
+    this.planner.releaseFastXy(this._sensorId);
     this._sensorId = String(sensorId ?? '');
     this._pane = 'targets';
     this._zoneSel = null;
@@ -105,10 +113,11 @@ export class MmwaveEditor extends LitElement {
     this.planner.ensureDeviceRegistry();
     const p = this.planner;
     const s = this._sensor();
-    if (s) p.ensureLiveState(s.id);
+    if (s) { p.ensureLiveState(s.id); p.holdFastXy(s.id); }
   }
 
   private _close(): void {
+    this.planner.releaseFastXy(this._sensorId);
     this._releaseEditGate();
     this.open = false;
   }
@@ -256,6 +265,10 @@ export class MmwaveEditor extends LitElement {
         sensor's plan position and heading (${Math.round(s.heading)}°).
       </div>
       <div class="mmw-note dim">
+        ${d.targets.some(t => t.xy_id) ? html`This sensor publishes X and Y together
+          (<code>xy</code>). ${d.fastXyButton
+            ? 'While this editor is open it is asked for its full rate of about 10 positions a second.'
+            : 'It sends about one position a second. Add the xy_unfiltered button in ESPHome to get the full rate while this editor is open.'}` : nothing}
         The panel never throttles these values. If the rate looks low, the limit
         is on the device / ESPHome side (the ESPHome→HA batch delay is a
         firmware YAML setting and is not reachable from a browser panel). Any
@@ -272,7 +285,7 @@ export class MmwaveEditor extends LitElement {
     const zones = p.zonesBy[s.id];
     const sel = this._zoneSel;
     const selZone = sel
-      ? (sel.prefix === 'iz' ? zones.inclusion : zones.filter)[sel.zi]
+      ? zoneGroup(zones, sel.prefix)[sel.zi]
       : null;
     return html`
       <div class="mmw-split">
@@ -280,6 +293,10 @@ export class MmwaveEditor extends LitElement {
           ${this._canvasBlock(s)}
         </div>
         <div class="mmw-side">
+          ${d.polygonZones?.length ? html`
+            <h4>Polygon zones <span class="mmw-dim">(ESPHome)</span></h4>
+            ${(zones.polygon ?? []).map((z, zi) => this._zoneRow(s, 'pz', zi, z, '#26a69a'))}` : nothing}
+          ${d.polygonZones?.length && !d.inclusionZoneSlugs.length && !d.filterZoneSlugs.length ? nothing : html`
           <h4>Inclusion zones</h4>
           ${d.inclusionZoneSlugs.length === 0
             ? html`<div class="mmw-dim">none published</div>`
@@ -289,7 +306,7 @@ export class MmwaveEditor extends LitElement {
           ${d.filterZoneSlugs.length === 0
             ? html`<div class="mmw-dim">none published</div>`
             : zones.filter.slice(0, d.filterZoneSlugs.length)
-                .map((z, zi) => this._zoneRow(s, 'fz', zi, z, '#f44336'))}
+                .map((z, zi) => this._zoneRow(s, 'fz', zi, z, '#f44336'))}`}
           ${sel && selZone ? this._vertexTable(s, sel.prefix, sel.zi, selZone) : html`
             <div class="mmw-dim" style="margin-top:10px">
               Select a zone to edit its vertices — drag them on the canvas, or
@@ -300,10 +317,10 @@ export class MmwaveEditor extends LitElement {
     `;
   }
 
-  private _zoneRow(s: Sensor, prefix: 'iz' | 'fz', zi: number, z: Zone, color: string) {
+  private _zoneRow(s: Sensor, prefix: ZonePrefix, zi: number, z: Zone, color: string) {
     const p = this.planner;
     const slug = (prefix === 'iz' ? p.discBy[s.id]?.inclusionZoneSlugs
-                                  : p.discBy[s.id]?.filterZoneSlugs)?.[zi];
+      : prefix === 'fz' ? p.discBy[s.id]?.filterZoneSlugs : undefined)?.[zi];
     const enId = slug ? `switch.${s.deviceSlug}_${slug}_enable` : null;
     const isSel = this._zoneSel?.prefix === prefix && this._zoneSel?.zi === zi;
     return html`
@@ -314,15 +331,19 @@ export class MmwaveEditor extends LitElement {
         <span class="mmw-row-name">${z.name}</span>
         <span class="mmw-dim">${z.vertices.length} v</span>
         <input type="checkbox" .checked=${z.enabled} title="Enable on device"
+               ?disabled=${prefix === 'pz' && z.vertices.length < 3}
                @click=${(e: Event) => e.stopPropagation()}
                @change=${(e: Event) => p.setZoneEnabled(s, prefix, zi,
                  (e.target as HTMLInputElement).checked, enId)}>
       </div>`;
   }
 
-  private _vertexTable(s: Sensor, prefix: 'iz' | 'fz', zi: number, z: Zone) {
+  private _vertexTable(s: Sensor, prefix: ZonePrefix, zi: number, z: Zone) {
     const p = this.planner;
-    const verts = trimZoneVertices(z.vertices);
+    const verts = storedVerts(prefix, z.vertices);
+    const max = zoneMaxVertices(prefix);
+    const ref = prefix === 'pz' ? p.discBy[s.id]?.polygonZones?.[zi] : undefined;
+    const err = ref ? p.polygonZoneError[ref.textId] : undefined;
     const commit = (next: Vec2[]) => {
       // One write path for every mutation, so the firmware conventions (8 slots,
       // (0,0) sentinel past index 0) and the fence are applied exactly once.
@@ -330,7 +351,8 @@ export class MmwaveEditor extends LitElement {
     };
     return html`
       <h4 style="margin-top:12px">${z.name} — vertices
-        <span class="mmw-dim">(${verts.length}/${MAX_ZONE_VERTICES})</span></h4>
+        <span class="mmw-dim">(${verts.length}/${max})</span></h4>
+      ${err ? html`<div class="mmw-note" data-zone-error style="color:#ffab40">${err}</div>` : nothing}
       <table class="mmw-vtbl">
         <thead><tr><th>#</th><th>X mm</th><th>Y mm</th><th></th></tr></thead>
         <tbody>
@@ -364,16 +386,21 @@ export class MmwaveEditor extends LitElement {
       </table>
       <div class="mmw-btnrow">
         <button class="mmw-btn" data-add-vertex
-                ?disabled=${verts.length >= MAX_ZONE_VERTICES}
+                ?disabled=${verts.length >= max}
                 @click=${() => commit(this._appendVertex(s, verts))}>+ Vertex</button>
         <button class="mmw-btn danger"
                 @click=${() => { if (confirm('Clear all vertices for this zone?')) commit([]); }}>
           Clear</button>
       </div>
       <div class="mmw-dim" style="margin-top:4px">
+        ${ref ? html`Stored on the sensor in <code>${ref.textId}</code>, which checks it
+        10 times a second. Points must be in front of the sensor (X ±4860, Y 0–7560 mm); others are
+        moved to the edge. ${ref.presenceId
+          ? html`Occupancy: <code>${ref.presenceId}</code>.`
+          : 'No occupancy sensor could be matched by name — call it "<zone name> Occupied" in ESPHome.'}` : html`
         The device stores ${MAX_ZONE_VERTICES} vertex slots and treats a (0,0)
         past the first as "polygon ends here"; unused slots are written as
-        (0,0) so shrinking a polygon really clears the tail.
+        (0,0) so shrinking a polygon really clears the tail.`}
       </div>
     `;
   }
@@ -397,8 +424,9 @@ export class MmwaveEditor extends LitElement {
    * runtime polygon, pushes the 16 `number.set_value` calls, and fences the
    * zone so the partial echo cannot revert it.
    */
-  private _writeZone(s: Sensor, prefix: 'iz' | 'fz', zi: number, verts: readonly Vec2[]): void {
+  private _writeZone(s: Sensor, prefix: ZonePrefix, zi: number, verts: readonly Vec2[]): void {
     const p = this.planner;
+    if (prefix === 'pz') { p.savePolygonZone(s, zi, verts); return; }
     const padded = padZoneVertices(verts);
     p.fenceZoneWrite(s.id, prefix, zi);
     p.saveAllZoneVertices(s, prefix, zi, padded);
@@ -583,6 +611,12 @@ export class MmwaveEditor extends LitElement {
             : null, d.procWarn)}
         </tbody>
       </table>
+      ${d.polygonZones?.length ? html`
+        <h4 style="margin-top:14px">Polygon zone occupancy</h4>
+        <table class="mmw-tbl narrow"><tbody>
+          ${d.polygonZones.map(z => this._diagRow(z.name,
+            z.presenceId ? this._st(z.presenceId)?.state ?? null : null, z.presenceId))}
+        </tbody></table>` : nothing}
       <h4 style="margin-top:14px">Per-zone occupancy</h4>
       ${d.inclusionZoneSlugs.length === 0
         ? html`<div class="mmw-dim">no inclusion zones published</div>`
@@ -758,8 +792,7 @@ export class MmwaveEditor extends LitElement {
     const sel = this._zoneSel;
     if (sel) {
       const zones = p.zonesBy[s.id];
-      const arr = sel.prefix === 'iz' ? zones.inclusion : zones.filter;
-      const verts = trimZoneVertices(arr[sel.zi]?.vertices ?? []);
+      const verts = storedVerts(sel.prefix, zoneGroup(zones, sel.prefix)[sel.zi]?.vertices ?? []);
       for (let vi = 0; vi < verts.length; vi++) {
         const q = this._toPx(verts[vi], cw, ch);
         if (Math.hypot(q.x - px.x, q.y - px.y) <= GRAB_PX) {
@@ -928,16 +961,17 @@ export class MmwaveEditor extends LitElement {
     // Polygons.
     const zones = p.zonesBy[s.id];
     if (zones) {
-      const groups: Array<['iz' | 'fz', typeof zones.inclusion, string]> = [
+      const groups: Array<[ZonePrefix, typeof zones.inclusion, string]> = [
         ['iz', zones.inclusion, '#2196f3'],
         ['fz', zones.filter, '#f44336'],
+        ['pz', zones.polygon ?? [], '#26a69a'],
       ];
       for (const [prefix, arr, color] of groups) {
         for (let zi = 0; zi < arr.length; zi++) {
           const isSel = this._zoneSel?.prefix === prefix && this._zoneSel?.zi === zi;
           const dr = this._drag;
           const live = (dr && dr.kind === 'vert' && dr.prefix === prefix && dr.zi === zi)
-            ? dr.verts : trimZoneVertices(arr[zi].vertices);
+            ? dr.verts : storedVerts(prefix, arr[zi].vertices);
           if (live.length < 2) continue;
           ctx.beginPath();
           live.forEach((v, i) => {
