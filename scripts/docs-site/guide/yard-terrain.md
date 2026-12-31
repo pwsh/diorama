@@ -36,9 +36,34 @@ points). Ground paint is decorative — it never blocks anyone's path.
 #### Yard fill
 
 Rather than tracing your whole lot by hand, set a **Yard fill** kind in the
-**Floors** section. It fills the entire floor rectangle *except* your enclosed
+**Floor tools** section (under **This floor's 3D look**). It fills the entire floor rectangle *except* your enclosed
 rooms, giving you an instant lawn (or blacktop) under the house that any
 hand-painted area then draws on top of.
+
+### Surroundings ground
+
+By default, the only solid ground is what you painted or filled inside the floor
+rectangle. Beyond it there is just the backdrop grid, so from a low camera angle
+the sky shows underneath your property and it can look as if the house is glowing
+from below.
+
+**Surroundings ground** covers that with one solid surface reaching to the
+horizon. Set it in **Settings ▸ Display**, just under **Ground level (mm)**, to
+any of the ground kinds above. It is off (**None**) until you choose one.
+
+| Off | Set to Grass |
+|---|---|
+| ![A house seen from a low angle with sky showing beneath and around the plot](img/surroundings-off.png) | ![The same house and angle with grass reaching to the horizon](img/surroundings-grass.png) |
+
+- It applies to the **whole property**, on every floor. It is only visible in the 3D view.
+- It always sits *under* your own work: painted areas, the yard fill, and the neighborhood's streets and water all draw on top of it.
+- It follows **Ground level (mm)**, so if you drop the surroundings below the house, this ground drops with them.
+- Pools, sunken terraces, floor voids, and basement stairs stay open instead of being covered over.
+- In glass house mode it turns see-through, so you can still look at a basement.
+
+Use **Yard fill** for the lawn on your own plot and **Surroundings ground** for
+everything past it. They can be different: a grass yard surrounded by sand, for
+example. The **Ground** layer hides both.
 
 ### Terraces & elevation
 

@@ -51,12 +51,17 @@ they never re-download anything.
 
 ### Excluding your own property
 
-The overlay would happily draw a low-resolution box where your carefully built
-house stands. Draw an **exclusion area** to prevent that: pick the exclusion
-tool, click 3–12 corners around the footprint you want left out, and
+The overlay keeps off your own plot automatically: map buildings that touch your
+floor rectangle are left out (including the map's own version of your house), and
+roads, water, and land areas stop at its edge. To see everything the map has,
+uncheck **Exclude the property footprint** in
+**Settings ▸ Integrations ▸ Neighborhood**.
+
+To leave out something else — a shed next door that no longer exists, say — draw
+an **exclusion area**: pick the exclusion tool, click 3–12 corners around it, and
 double-click or press Enter to finish (Esc cancels).
 
-- Buildings whose footprint touches an exclusion area are dropped entirely; road segments are dropped when their midpoint falls inside.
+- Buildings whose footprint touches an exclusion area are dropped entirely; roads are cut where they cross its edge. Water and land areas are not affected.
 - Exclusions show as dashed red outlines while editing, and are listed in the Neighborhood section.
 - There's no vertex editing yet — to reshape one, delete it and redraw.
 

@@ -160,6 +160,7 @@ exactly where they were.
 
 - Each floor's height comes from its **Elevation above ground (mm)** setting, or is stacked automatically at 3 m per story (see [The 2D editor](editor.html)). A negative elevation puts a floor below grade, and the ground is allowed to cut through it — which is how a walk-out basement should look.
 - **Ground level (mm)** in Settings ▸ Display moves the *surroundings* relative to the house: the backdrop grid, the neighborhood overlay, and the yard fill. Negative values drop the yard below the slab for a raised-foundation or hilltop look. Your slab, walls, furniture, and every terrace or pool you've drawn stay put.
+- **Surroundings ground** in Settings ▸ Display fills everything beyond your plot with grass, sand, or another covering, so the sky can't show from underneath. See [Yard & terrain](yard-terrain.html#surroundings-ground).
 
 Figures, shadows, trees, yard furniture, and outdoor fences all settle onto
 whatever surface is actually under them — the grade, or a terrace on top of it.

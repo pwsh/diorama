@@ -488,6 +488,19 @@ const SHOTS = [
     cam: orbitCam({ az: 200, el: 25, dist: 17500, target: [-625, 500, 6100] }),
   },
 
+  // 2b ── Surroundings ground, off / on (same low camera) ───────────────────────
+  ...[['surroundings-off', undefined], ['surroundings-grass', 'grass']].map(([name, groundPlane]) => ({
+    name,
+    desc: `3D from a low angle, Surroundings ground ${groundPlane ?? 'none'}: sky vs solid ground past the plot.`,
+    store: () => {
+      const s = yardStore();
+      s.scene3d = { ...s.scene3d, groundPlane, skyBackdrop: true };
+      return s;
+    },
+    view: '3d',
+    cam: orbitCam({ az: 215, el: 7, dist: 30000, target: [0, 1200, 0] }),
+  })),
+
   // 3 ── compass + north marker ───────────────────────────────────────────────
   {
     name: 'compass-north',

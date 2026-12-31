@@ -46,6 +46,7 @@ const GUIDE = [
   { slug: 'mmwave', title: 'mmWave tuning & presence', md: 'mmwave.md' },
   { slug: 'kiosk-modes', title: 'Kiosk & display modes', md: 'kiosk-modes.md' },
   { slug: 'configurations', title: 'Configurations, notes & offline', md: 'configurations.md' },
+  { slug: 'sharing', title: 'Sharing with other users', md: 'sharing.md' },
 ];
 
 // Guide sidebar nav — one link per GUIDE entry, active one highlighted. depth is the
@@ -160,7 +161,7 @@ function buildHome(version, date) {
 <div class="cta-row">${cta}</div>
 </section>
 <section class="group" id="try-it-in-your-browser"><h2>Try it in your browser</h2>
-<p>The <a href="demo/index.html?demo=ranch-3bed">live demo</a> runs the <strong>full app entirely in your browser</strong> — no Home Assistant, no install, no account. It loads in offline mode preloaded with a dozen sample homes you can switch between and edit freely: move walls, drop furniture and devices, and orbit the Sims-style 3D view. Every change is saved only in <em>your</em> browser's local storage; a <strong>Reset demo</strong> button restores the samples at any time.</p>
+<p>The <a href="demo/index.html?demo=ranch-3bed">live demo</a> runs the <strong>full app entirely in your browser</strong> — no Home Assistant, no install, no account. It loads in offline mode preloaded with eighteen sample plans you can switch between and edit freely: move walls, drop furniture and devices, and orbit the Sims-style 3D view. Every change is saved only in <em>your</em> browser's local storage; a <strong>Reset demo</strong> button restores the samples at any time.</p>
 <p><a class="dl-btn" href="demo/index.html?demo=ranch-3bed">▶ Open the live demo</a></p>
 </section>
 <section class="group" id="what-it-does"><h2>What it does</h2>

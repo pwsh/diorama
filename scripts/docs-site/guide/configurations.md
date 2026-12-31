@@ -2,7 +2,7 @@
 
 Diorama can hold more than one plan at a time, keep a description with each, and
 run with no Home Assistant connection at all. Everything in this section lives
-in **Settings ▸ Data**, except offline mode, which starts from the connect
+in **Settings ▸ Floor Plan**, except offline mode, which starts from the connect
 screen.
 
 ## Multiple configurations
@@ -12,7 +12,7 @@ fixtures, bindings, people, avatars, weather, and scene settings. You can keep
 several and switch between them: a real home plus a demo, a "before" and
 "after" remodel, or one plan per property.
 
-Configurations are managed in **Settings ▸ Data ▸ Configurations**:
+Configurations are managed in **Settings ▸ Floor Plan ▸ Configurations**:
 
 | Action | What it does |
 |---|---|
@@ -26,8 +26,11 @@ Configurations are managed in **Settings ▸ Data ▸ Configurations**:
 | **Delete** | Remove a configuration (with confirmation). You cannot delete the last one. |
 
 Your configurations are stored in Home Assistant (in the same `user_data` area
-HA uses for its own preferences), so they sync across your browsers and devices
-and are included in HA backups. The last configuration you had active is the
+HA uses for its own preferences), so they sync across every
+browser and device where you sign in as the same user, and are included in HA
+backups. To show a plan to **other** Home Assistant users — a family member, or
+a wall tablet with its own account — see
+[Sharing a plan with other users](sharing.html). The last configuration you had active is the
 one restored the next time you open the panel.
 
 ## The notes field
@@ -36,13 +39,13 @@ Each configuration carries a free-text **Notes** field — a description saved
 alongside the plan. Use it for anything: what this plan is, what still needs
 wiring up, room-by-room details, or a changelog.
 
-The notes for the **active** configuration appear in **Settings ▸ Data**, just
+The notes for the **active** configuration appear in **Settings ▸ Floor Plan**, just
 below the configuration controls, as an editable text box. Type a description
 and it is saved with that configuration; switch configurations and the notes
 box updates to show the newly active plan's notes.
 
 Notes travel with the plan: they are included when you **export** a
-configuration and restored when you **import** it, so a shared plan arrives
+configuration and restored when you **import** it, so a plan you pass on arrives
 with its description intact.
 
 ## What's in an export
@@ -64,7 +67,7 @@ If you've already drawn your home in **Sweet Home 3D**, you can import its
 native `.sh3d` file as a real, editable Diorama plan — not just a reference
 model. Diorama reads the file and builds actual **floors, walls, rooms, doors, windows, and furniture** you can then edit like anything you drew by hand.
 
-- Use **Import Sweet Home 3D (.sh3d)** in **Settings ▸ Data** (or the 3D Model sidebar section). Levels become stacked floors that line up, walls become wall runs, room polygons become named rooms, and doors/windows snap onto their walls.
+- Use **Import Sweet Home 3D (.sh3d)** in **Settings ▸ Floor Plan** (or the 3D Model sidebar section). Levels become stacked floors that line up, walls become wall runs, room polygons become named rooms, and doors/windows snap onto their walls.
 - Furniture is matched best-effort by name to Diorama's kinds (toggle it off if you'd rather not); pieces it can't recognize are skipped rather than dropped in as mystery blocks.
 - The import arrives as a **new configuration** after a summary confirmation, so it never disturbs your current plan. Any open-plan rooms that aren't fully enclosed by walls are flagged but still imported.
 
@@ -107,7 +110,7 @@ Offline mode is also how the [live demo](../demo/index.html?demo=ranch-3bed) at
 `pwsh.github.io/diorama/demo` works: it's the real production build running
 client-side in your browser, with nothing installed and no account.
 
-- It arrives seeded with **twelve sample homes** — a studio through a large multi-level house — each loaded as its own configuration. Switch between them from the configuration dropdown, or link straight to one with `?demo=<name>` (the floor-plan library pages do exactly that).
+- It arrives seeded with **eighteen sample plans** — a studio through a large multi-level house, plus a few showpieces — each loaded as its own configuration. Switch between them from the configuration dropdown, or link straight to one with `?demo=<name>` (the floor-plan library pages do exactly that).
 - Everything is **editable**. Draw, place, bind, orbit — the whole editor works. Bound devices simply show no live state, since there's no Home Assistant.
 - Your edits are saved **only in that browser's local storage**, never uploaded.
 - A **Reset demo** button in the topbar clears your changes and restores the original samples.

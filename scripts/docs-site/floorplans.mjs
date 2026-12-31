@@ -401,7 +401,7 @@ function writePlanPage(plan, plans, version, date) {
   // pre-seeded with this plan as the active config. The plan id IS the demo slug.
   main += `<a class="demo-btn" href="../demo/index.html?demo=${encodeURIComponent(plan.id)}">▶ Open in live demo</a>`;
   main += `<a class="dl-btn" href="${plan.id}.json" download>Download floorplan JSON</a>`;
-  main += `<p class="intro">Explore it live above, or import the JSON in Diorama under <strong>Settings ▸ Data ▸ Configurations ▸ Import</strong>.</p>`;
+  main += `<p class="intro">Explore it live above, or import the JSON in Diorama under <strong>Settings ▸ Floor Plan ▸ Configurations ▸ Import</strong>.</p>`;
   if (store.notes) main += `<div class="plan-notes">${htmlEsc(store.notes)}</div>`;
 
   floors.forEach((fl, n) => {
@@ -430,7 +430,7 @@ function writePlanPage(plan, plans, version, date) {
 
 function writeIndexPage(plans, version, date) {
   let main = `<div class="page-head"><h1>Floor plans</h1>`
-    + `<p class="intro">A library of complete, importable Diorama configurations — ${plans.length} plan${plans.length === 1 ? '' : 's'}. Download any plan's JSON and import it under Settings ▸ Data ▸ Configurations ▸ Import.</p></div>`;
+    + `<p class="intro">A library of complete, importable Diorama configurations — ${plans.length} plan${plans.length === 1 ? '' : 's'}. Download any plan's JSON and import it under Settings ▸ Floor Plan ▸ Configurations ▸ Import.</p></div>`;
   main += '<div class="plan-grid">';
   for (const p of plans) {
     const multi = p.store.floors.length > 1;

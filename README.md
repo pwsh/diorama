@@ -366,6 +366,10 @@ the Configurations list (marked *(shared)*); their edits sync back, and
 open panels pick up another user's save within ~2 minutes (or on tab
 resume).
 
+- **Shared plans are readable without signing in.** HA serves `/local/` with no
+  login check, so anyone who can reach your HA address can fetch the file: floor
+  plan, entity ids, People names, calibrated coordinates (no tokens). Unsharing
+  leaves the file in place until you delete it by hand.
 - `www/` must exist in your config directory when HA **starts**, or HA does
   not serve `/local/` at all.
 - Any HA user who can call `shell_command.diorama_shared_write` can edit
@@ -397,7 +401,7 @@ editor works: place walls, furniture, roamers, demo avatars, and unbound
 fixtures (which you can still toggle locally); weather can pull from
 Open-Meteo directly. Device bindings simply show no live state. Everything —
 including multiple named configurations — is stored **in this browser**
-(localStorage), so use **Settings ▸ Data ▸ Export / Import** to move a
+(localStorage), so use **Settings ▸ Floor Plan ▸ Export / Import** to move a
 configuration between browsers or machines. To reconnect to Home Assistant
 later, open **Settings ▸ Connection** and click **Exit offline mode**.
 
@@ -405,7 +409,7 @@ later, open **Settings ▸ Connection** and click **Exit offline mode**.
 
 Three ways in, from cheapest to most useful:
 
-- **Structural import (recommended)**: **Settings ▸ Data ▸ Import Sweet Home 3D
+- **Structural import (recommended)**: **Settings ▸ Floor Plan ▸ Import Sweet Home 3D
   (`.sh3d`)** reads the native archive and builds **real, editable Diorama
   data** — levels become floors (stacked and registered), walls become walls,
   rooms become named rooms, doors and windows snap onto their host walls, and
@@ -453,7 +457,7 @@ sidebar order / theme prefs. This means:
 Diorama stores a **registry of named configurations**, not a single plan: an
 index at `diorama-configs` plus one full body per configuration at
 `diorama-cfg-<id>` (per HA user — see *Sharing a floor plan between HA
-users* for publishing one to everyone). Manage them under **Settings ▸ Data ▸ Configurations**
+users* for publishing one to everyone). Manage them under **Settings ▸ Floor Plan ▸ Configurations**
 (save as, new, rename, import, export, delete) — handy for keeping a
 work-in-progress redesign beside your live home.
 

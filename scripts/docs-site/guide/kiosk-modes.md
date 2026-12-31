@@ -147,6 +147,10 @@ straightforward:
 3. Use the **🔗 Kiosk link** button to copy a locked URL, or assemble one from the parameter table above.
 4. Open that URL on the tablet or TV browser (or point a kiosk-browser app or a Home Assistant dashboard card at it).
 
+If the tablet signs in with its **own Home Assistant account**, it starts with an
+empty plan, because configurations belong to a user. [Share your plan](sharing.html)
+and pick it once on the tablet before you lock it down.
+
 Add `lock=1` so the device cannot be bumped out of Kiosk or View mode, and
 pick the floor, view, and camera that make the best always-on display for that
 spot in your home.

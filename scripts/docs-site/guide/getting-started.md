@@ -128,7 +128,7 @@ Broader options live in the **Settings** drawer:
 - **Weather** — weather source, chip appearance, weather alerts, and 3D weather effects.
 - **Avatars** — load, activate, and import avatar packs.
 - **Integrations** — Bermuda BLE positioning, the MQTT bridge (for Frigate and Valetudo), the Alert Center, the neighborhood overlay, and flight tracking.
-- **Data** — named configurations (save, rename, import, export), the notes field for the active configuration, and other data tools.
+- **Floor Plan** — add, rename, and resize floors, named configurations (save, rename, import, export, [share with other users](sharing.html)), the notes field for the active configuration, and other data tools.
 
 From here, continue to [The 2D editor](editor.html) to learn the drawing tools
 in depth, or jump to [Kiosk & display modes](kiosk-modes.html) to put a plan
