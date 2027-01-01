@@ -1,6 +1,6 @@
 # Project status & pick-up guide
 
-Last updated: 2026-12-30, at **v0.67.2**. This is the single document to read (alongside
+Last updated: 2027-01-01, at **v0.68.0**. This is the single document to read (alongside
 `CLAUDE.md`) to resume work with full context.
 
 ## Where things stand
