@@ -1,0 +1,87 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>mmWave tuning &amp; presence — Diorama</title>
+<link rel="stylesheet" href="../assets/site.css">
+</head>
+<body>
+<header class="topbar">
+<button class="menu-btn" aria-label="Toggle navigation" onclick="document.body.classList.toggle('nav-open')">☰</button><a class="brand" href="../index.html">Diorama</a>
+<nav class="topnav"><a class="topnav-link" href="../index.html">Home</a><a class="topnav-link active" href="../guide/getting-started.html">Guide</a><a class="topnav-link" href="../models/index.html">Models</a><a class="topnav-link" href="../floorplans/index.html">Floor plans</a><a class="topnav-link" href="../demo/index.html?demo=ranch-3bed">Live demo</a></nav>
+<span class="brand-meta">v0.68.0 · 2027-01-01</span>
+</header>
+<div class="layout"><aside class="sidebar"><nav class="nav"><a class="nav-link" href="getting-started.html">Getting started</a><a class="nav-link" href="editor.html">The 2D editor</a><a class="nav-link" href="3d-view.html">The 3D view</a><a class="nav-link" href="devices.html">Devices &amp; bindings</a><a class="nav-link" href="info-displays.html">Info displays &amp; alerts</a><a class="nav-link" href="avatars-people.html">Avatars &amp; people</a><a class="nav-link" href="vehicles.html">Vehicles &amp; aircraft</a><a class="nav-link" href="yard-terrain.html">Yard &amp; terrain</a><a class="nav-link" href="outdoor-weather.html">Weather, sky &amp; geo</a><a class="nav-link" href="neighborhood-flights.html">Neighborhood &amp; flights</a><a class="nav-link active" href="mmwave.html">mmWave tuning &amp; presence</a><a class="nav-link" href="kiosk-modes.html">Kiosk &amp; display modes</a><a class="nav-link" href="configurations.html">Configurations, notes &amp; offline</a><a class="nav-link" href="sharing.html">Sharing with other users</a></nav></aside><main class="main"><div class="prose"><h1 id="mmwave-tuning-presence-history">mmWave tuning &amp; presence history<a class="hlink" href="#mmwave-tuning-presence-history" aria-label="Link to this section">#</a></h1>
+<p>Placing an mmWave sensor on the plan is one job. <em>Tuning</em> it is a different one — you want a dense readout, the sensor&#39;s own frame rather than the floor plan&#39;s, and every knob the device actually exposes. That&#39;s what the technical editor is for, and it&#39;s deliberately separate from the layout tools.</p>
+<h3 id="opening-the-editor">Opening the editor<a class="hlink" href="#opening-the-editor" aria-label="Link to this section">#</a></h3>
+<p>Select an mmWave sensor in the sidebar and click <strong>🛠 Technical editor…</strong>. It opens as a large panel over the plan, in edit mode only.</p>
+<p><img loading="lazy" src="img/mmwave-editor-panes.svg" alt="The five panes of the mmWave technical editor"></p>
+<h3 id="drawing-inclusion-and-exclusion-zones">Drawing inclusion and exclusion zones<a class="hlink" href="#drawing-inclusion-and-exclusion-zones" aria-label="Link to this section">#</a></h3>
+<p>The Zones pane gives the sensor <strong>its own canvas, at its own zoom</strong>. The sensor sits at the origin with its field-of-view wedge and range rings around it, and the view doesn&#39;t move when you pan or zoom the floor plan. That&#39;s the point: you can zoom right into a doorway to place a zone edge without disturbing how you were looking at the house.</p>
+<ul><li><strong>Inclusion zones</strong> are the areas you care about. <strong>Exclusion (filter) zones</strong> are the areas you want the sensor to ignore — a doorway into the hall, a window a neighbour walks past.</li><li>Drag the vertex handles on the canvas, or type exact coordinates in the table beside it.</li><li><strong>Edits are written when you let go</strong>, not continuously while you drag, and Diorama briefly ignores the device&#39;s echo of your own write so a slow reply can&#39;t undo what you just did.</li><li>Zones from Diorama&#39;s own sensor firmware have room for eight vertices each. Diorama respects that limit and the device&#39;s own &quot;polygon ends here&quot; convention on both read and write.</li></ul>
+<p>Live targets are drawn on this canvas twice: a <strong>hollow ring</strong> for what the radar actually reported, and a <strong>filled dot</strong> for the smoothed position you see on the plan. When those two disagree, that gap <em>is</em> the sensor&#39;s noise — which is exactly what you want to see while deciding where a zone edge belongs.</p>
+<h3 id="esphomes-own-ld2450-component">ESPHome&#39;s own LD2450 component<a class="hlink" href="#esphomes-own-ld2450-component" aria-label="Link to this section">#</a></h3>
+<p>If your sensor runs ESPHome&#39;s built-in <code>ld2450</code> component (2026.11 or newer), Diorama uses its newer entities automatically. Add them to your ESPHome YAML:</p>
+<pre><code>text_sensor:                 # X and Y together, one per target
+  - platform: ld2450
+    target_1: { xy: { name: Target 1 XY } }
+    target_2: { xy: { name: Target 2 XY } }
+    target_3: { xy: { name: Target 3 XY } }
+
+button:                      # optional: smoother movement while you look
+  - platform: ld2450
+    xy_unfiltered: { name: XY Unfiltered }
+
+text:                        # optional: zones, one entry per zone
+  - platform: ld2450
+    polygon_zones:
+      - { id: couch_zone, name: Couch Zone Polygon }
+
+binary_sensor:               # one &quot;Occupied&quot; sensor per zone
+  - platform: ld2450
+    polygon_zones:
+      - { polygon_zone_id: couch_zone, name: Couch Occupied }</code></pre>
+<p>Keep those names (you can change &quot;Couch&quot;), because Diorama matches each zone to its sensor by name.</p>
+<ul><li><strong>XY sensors</strong> carry both coordinates from the same instant. The older separate X and Y sensors arrive one at a time, so a figure can briefly appear somewhere nobody was. When both exist, Diorama uses XY.</li><li><strong>Polygon zones</strong> can have 3 to 23 corners and any shape. The sensor checks them itself, ten times a second, so their occupancy is quick enough for automations. They appear in teal; draw and edit them like any other zone.</li><li><strong>Turning a zone off</strong> empties it on the sensor, because ESPHome has no separate switch. Diorama remembers the shape and puts it back when you turn it on again.</li><li><strong>If the sensor refuses a shape</strong>, its previous one comes back with a message. Corners must be in front of the sensor, up to 4.86 m to either side and 7.56 m away; anything beyond is moved to that edge.</li></ul>
+<p>Three options appear in the sensor&#39;s sidebar settings when they apply:</p>
+<div class="table-wrap"><table><thead><tr><th>Option</th><th>When to use it</th></tr></thead><tbody><tr><td><strong>Mounted upside down</strong></td><td>People appear mirrored left to right. Swaps the XY positions and the polygon zones.</td></tr><tr><td><strong>Use separate X / Y</strong></td><td>Your ESPHome YAML corrects the X and Y sensors with filters, which XY doesn&#39;t get.</td></tr><tr><td><strong>Fast updates on screen</strong></td><td>Smoother movement whenever this floor is showing. See <a href="#about-refresh-rate">About refresh rate</a>.</td></tr></tbody></table></div>
+<h3 id="identifying-objects">Identifying objects<a class="hlink" href="#identifying-objects" aria-label="Link to this section">#</a></h3>
+<p>Radar sees a fan, a curtain and a pet the same way it sees you. The Objects pane places <strong>halos</strong> — a position and a radius — around things that sit still, on the same canvas, so the sensor stops reporting them as people. Drag them into place and give each one an icon.</p>
+<h3 id="device-settings-all-of-them">Device settings — all of them<a class="hlink" href="#device-settings-all-of-them" aria-label="Link to this section">#</a></h3>
+<p>Diorama recognises the standard LD2450 entities by name, which is how zones and targets appear without any setup. But firmware varies, and anything named differently used to be invisible.</p>
+<p>The Settings pane now lists <strong>every entity on the bound device</strong>, not just the ones Diorama has names for, grouped by what they are:</p>
+<div class="table-wrap"><table><thead><tr><th>Type</th><th>You get</th></tr></thead><tbody><tr><td>Number</td><td>An input</td></tr><tr><td>Switch</td><td>A toggle</td></tr><tr><td>Select</td><td>A dropdown</td></tr><tr><td>Button</td><td>A press</td></tr><tr><td>Anything else</td><td>A read-only readout</td></tr></tbody></table></div>
+<p>So if your build exposes a resolution mode, a restart button or an update interval, it&#39;s there.</p>
+<h3 id="diagnostics">Diagnostics<a class="hlink" href="#diagnostics" aria-label="Link to this section">#</a></h3>
+<p>Several things the device has always reported were shown nowhere. They&#39;re all in the Diagnostics pane now: <strong>radar processing time</strong>, the <strong>overload flag</strong>, presence, target count, and per-zone <strong>still</strong> and <strong>moving</strong> counts. Target <strong>angle</strong> is there too — the device had been reporting it all along with nothing reading it.</p>
+<p><strong>Plan heading and mount angle appear side by side.</strong> They are two independent values on two different axes: heading is the yaw Diorama draws zones and the sensor body in, and mount angle is the device&#39;s own number, which Diorama applies as a downward tilt in the 3D view. Nothing keeps them in step and **they are not expected to match** — they&#39;re shown together only because nothing else shows both. (The firmware&#39;s own interpretation of mount angle isn&#39;t something Diorama can verify, so the value is reported exactly as published.)</p>
+<h3 id="about-refresh-rate">About refresh rate<a class="hlink" href="#about-refresh-rate" aria-label="Link to this section">#</a></h3>
+<p>Diorama reads target coordinates fresh every frame and never slows them down. What you see is as fast as Home Assistant delivers.</p>
+<p><strong>ESPHome&#39;s built-in component</strong> sends a position once a second by default. If your sensor has the <code>xy_unfiltered</code> button, Diorama presses it for you to get about ten a second:</p>
+<ul><li><strong>While the technical editor is open</strong> — always.</li><li><strong>While the floor is on screen</strong> — only if you turn on <strong>Fast updates on screen</strong> for that sensor. It&#39;s off by default because every position is Home Assistant traffic and, unless you exclude the sensor from the recorder, history. Think twice on a wall tablet that is always on.</li></ul>
+<p>It stops by itself within ten seconds of you looking away. Several screens share the work instead of each pressing the button.</p>
+<p>So instead of a control that would do nothing, the Targets pane shows the <strong>observed push rate</strong> — measured by counting genuinely new readings, not repeats — so &quot;is my sensor actually slow?&quot; becomes a question you can answer.</p>
+<p>On other firmware the fix is upstream: ESPHome batches state updates to Home Assistant (100 ms by default) and that batching is a firmware setting on the device, not something a browser panel can reach. If your firmware exposes an update-interval control, it will now appear in the Settings pane.</p>
+<hr>
+<h2 id="presence-history">Presence history<a class="hlink" href="#presence-history" aria-label="Link to this section">#</a></h2>
+<p>Diorama can build a <strong>heat-map of where people have actually been</strong>, from the same mmWave positions — a picture of which parts of a room get lived in.</p>
+<p><strong>It is off until you turn it on.</strong> Placing or binding a sensor never starts recording.</p>
+<p><img loading="lazy" src="img/presence-history-flow.svg" alt="How presence history is recorded"></p>
+<h3 id="what-gets-stored">What gets stored<a class="hlink" href="#what-gets-stored" aria-label="Link to this section">#</a></h3>
+<p>Not a trail of your movements. Diorama divides the floor into 200 mm squares and keeps <strong>how many seconds were spent in each square, per hour</strong>. Positions themselves are never written down.</p>
+<p>That distinction is what makes the feature practical as well as proportionate:</p>
+<div class="table-wrap"><table><thead><tr><th></th><th></th></tr></thead><tbody><tr><td>One occupied hour</td><td>about 1.7 KB</td></tr><tr><td>A month</td><td>under 1 MB</td></tr><tr><td>If your sensor reports 10× faster</td><td>about the same size</td></tr></tbody></table></div>
+<p>The last row is the useful one — size depends on how much of the floor was walked on, not how chatty the sensor is.</p>
+<h3 id="seeing-it">Seeing it<a class="hlink" href="#seeing-it" aria-label="Link to this section">#</a></h3>
+<p>Turn on the <strong>Presence history</strong> layer (in Layers, under People &amp; presence — it starts off) and pick a range: last hour, today, 7 days or 30 days. Warmer areas are where more time was spent. It&#39;s weighted by <strong>time</strong>, so standing at the kettle for ten minutes reads hotter than walking past it fifty times.</p>
+<p>Continuous time scrubbing and per-person heat-maps aren&#39;t built yet.</p>
+<h3 id="your-data-stays-here">Your data stays here<a class="hlink" href="#your-data-stays-here" aria-label="Link to this section">#</a></h3>
+<ul><li><strong>It never leaves the device.</strong> It isn&#39;t synced to Home Assistant, isn&#39;t included when you export a configuration, and doesn&#39;t follow a config you copy or rename.</li><li><strong>A recording badge is visible whenever it&#39;s on</strong>, in every mode — including a wall tablet, where it matters most.</li><li><strong>It expires by itself.</strong> Old records are deleted after 30 days by default; you can change that.</li><li><strong>You can erase it instantly.</strong> <em>Delete all presence history</em> in Settings ▸ Integrations removes everything, immediately.</li></ul>
+<p>Two limits worth knowing. The per-sensor switches control **which sensors contribute** from now on — they don&#39;t retract what a sensor already recorded, because the stored squares don&#39;t remember which sensor saw them. And if you have Diorama open in <strong>two visible tabs at once</strong>, both record, so shared time is counted twice.</p>
+</div></main></div>
+<script>
+document.querySelectorAll('.nav-link').forEach(function(a){a.addEventListener('click',function(){document.body.classList.remove('nav-open');});});
+</script>
+</body>
+</html>
