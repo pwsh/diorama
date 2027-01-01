@@ -1,6 +1,10 @@
-# Builds the panel and attaches diorama.zip to the GitHub release so HACS
-# (zip_release mode in hacs.json) can install it into
-# config/www/community/<repo>/.
+# Builds the panel and attaches it to the GitHub release twice, same bytes:
+#   diorama.zip      for people installing by hand
+#   diorama-card.js  for HACS and Home Assistant's Marketplace. It IS a zip.
+# Both installers download the asset hacs.json names and unzip it whatever its
+# extension. The Marketplace (HA 2026.12) then refuses the install unless a
+# file of that same name came out of the zip, and both register that name as
+# the dashboard resource, so the name has to be the card module.
 name: Release
 
 on:
@@ -33,7 +37,15 @@ jobs:
       - name: Zip dist
         run: cd dist && zip -r ../diorama.zip . -x '*.map'
 
+      - name: Make the HACS / Marketplace asset
+        run: |
+          name=$(node -p "require('./hacs.json').filename")
+          test -f "dist/$name" || { echo "hacs.json names $name, which is not in dist"; exit 1; }
+          cp diorama.zip "$name"
+
       - name: Upload release asset
         uses: softprops/action-gh-release@v3
         with:
-          files: diorama.zip
+          files: |
+            diorama.zip
+            diorama-card.js

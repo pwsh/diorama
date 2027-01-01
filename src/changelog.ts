@@ -30,6 +30,7 @@ export const CHANGELOG: ChangelogEntry[] = [
       'ESPHome polygon zones (up to 23 corners, checked on the sensor itself) can be drawn and edited like any other zone, in 2D, 3D and the technical editor',
       'Smoother tracking: the technical editor asks these sensors for about 10 positions a second while it is open; a per-sensor option does the same whenever the floor is on screen',
       'New option for sensors mounted upside down',
+      'Installing and updating works again in Home Assistant 2026.12\'s Marketplace (error: "The installed content has no diorama.zip")',
     ],
   },
   {

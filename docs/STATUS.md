@@ -28,7 +28,8 @@ instance.
   first entry's version must match package.json) → commit `vX.Y.Z` → tag →
   `git push origin main vX.Y.Z && git push github main vX.Y.Z` →
   `gh release create vX.Y.Z --repo pwsh/diorama --title … --notes …` → the
-  `release.yml` workflow builds and attaches `diorama.zip` (HACS asset) —
+  `release.yml` workflow builds and attaches `diorama.zip` and
+  `diorama-card.js` (same zip; the one HACS / Marketplace install) —
   poll `gh run list --workflow=release.yml` until success and verify the
   asset. Gitea releases optional (v0.4.0 has one; later ones GitHub-only).
 - Deploy to live HA: `npm run deploy` (haDeploy plugin → the GVFS SMB

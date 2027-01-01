@@ -333,7 +333,7 @@ The 3D view renders in a 2000-era-Sims style. There is NO PBR path anymore:
   `userData.shared`).
 
 ### HACS
-`hacs.json` uses `zip_release: true` + `filename: diorama.zip`; `.github/workflows/release.yml` builds and attaches the zip on each GitHub release. Module URL under HACS is `/hacsfiles/diorama/diorama-panel.js`. The zip mode is required because the build is multi-chunk (code-split three.js) — single-file HACS plugin mode would break the dynamic import.
+`hacs.json` uses `zip_release: true` + `filename: diorama-card.js`; `.github/workflows/release.yml` attaches the SAME zip twice, as `diorama.zip` (manual installs) and as `diorama-card.js` (a zip despite its name). Never rename it back: HA 2026.12's built-in Marketplace (HACS's successor, `homeassistant/components/marketplace`) unzips the asset `filename` names, then refuses the install unless a file of that name came out of it (`installed_resource_missing`, "The installed content has no diorama.zip"), and both installers point the dashboard resource at that name. Module URL under HACS is `/hacsfiles/diorama/diorama-panel.js`. The zip mode is required because the build is multi-chunk (code-split three.js) — single-file HACS plugin mode would break the dynamic import.
 
 ### 3D dirty-key rebuilds (perf — load-bearing)
 `three-view.ts._tickOnce` does NOT rebuild the scene every frame. Each group has a dirty key (`_keyFloor`, `_keyDoors`, `_keySensors`, `_keyMotion`, `_keyLights`, `_keyZones`, `_keyHalos`, `_keyModel`); the corresponding `update*` renderer call only fires when its key changes. Keys combine `planner.configRev` (bumped in every `emitConfig`) + the relevant bound-entity states. Exceptions:

@@ -279,12 +279,17 @@ aggressively.
   `/hacsfiles/diorama/diorama-panel.js`.
 - *Panel shows an old version after updating* — browser/service-worker
   cache; do a hard refresh, or clear site data for your HA origin once.
+- *"The installed content has no diorama.zip"* — Home Assistant's Marketplace
+  (2026.12, the successor to HACS) can't install v0.67.2 or older. Your
+  installed version stays in place; update to v0.68.0 or newer.
 - *No versions offered in HACS* — the repository has no published release
   yet; HACS `zip_release` installs only from releases.
 
 Releases are built + zipped automatically by GitHub Actions
 (`.github/workflows/release.yml`); `hacs.json` uses `zip_release` so the
-multi-chunk build (code-split three.js) ships intact.
+multi-chunk build (code-split three.js) ships intact. To install by hand,
+download `diorama.zip` — the `diorama-card.js` next to it is the same zip,
+named the way HACS and the Marketplace need it.
 
 ## Manual deploy
 

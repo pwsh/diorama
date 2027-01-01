@@ -2,6 +2,6 @@
   "name": "Diorama",
   "render_readme": true,
   "zip_release": true,
-  "filename": "diorama.zip",
+  "filename": "diorama-card.js",
   "homeassistant": "2024.6.0"
 }
