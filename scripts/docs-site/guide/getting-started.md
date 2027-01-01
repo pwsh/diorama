@@ -30,6 +30,11 @@ placing, the 3D view — works exactly as it does against a real Home Assistant.
 
 ## Install with HACS
 
+> **Home Assistant 2026.12 or newer** has its own **Marketplace**, which took
+> over from HACS. The same repository works there, but you need Diorama
+> **v0.68.0 or later**: older versions stop with *"The installed content has no
+> diorama.zip"*. The panel address in step 3 stays the same.
+
 Diorama is distributed as a HACS **custom repository** — it is not in the HACS
 default store, so you add it once by URL.
 
